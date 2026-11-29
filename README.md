@@ -4,6 +4,19 @@
 
 ---
 
+## 🚀 Нововведения в Версии 0.5.31 (Лог Изменений)
+
+* **MASQUE-протокол WARP учтён (версия пользователя оказалась верной).**
+  WARP-клиент в режиме MASQUE поднимает локальный SOCKS5, который часто
+  **не резолвит имена** — и socks5h, и socks5 ломаются по-разному. Теперь
+  проверка загрузчика **перебирает обе схемы** (socks5h → socks5) и
+  сохраняет рабочую (`youtube_proxy_scheme`) — загрузки используют её без
+  повторных проб; при провале обеих в сообщении — точный рецепт
+  `warp-cli tunnel protocol set WireGuard` + disconnect/connect. Схему
+  можно закрепить и вручную — тогда она используется как есть.
+
+---
+
 ## 🚀 Нововведения в Версии 0.5.30 (Лог Изменений)
 
 * **SOCKS5-прокси теперь резолвит DNS сам (socks5h)** — фикс реального
@@ -960,7 +973,7 @@ python tests/test_zvuk_stream.py            # 25 — лестница качес
 python tests/test_start_deps.py             #  9 — лаунчер: парсинг requirements.txt, обнаружение отсутствующих, pip-установка при run
 python tests/test_tags.py                   # 13 — ID3-теги: запись/прогон, встроенный ID3-писатель без mutagen (замена старого тега, чтение mutagen-тегов)
 python tests/test_tray.py                   #  8 — трей: деградация, меню Открыть/Выход, автозапуск при старте системы (VBS), Windows-only wiring
-python tests/test_youtube_search_flat.py    # 12 — поиск YouTube плоский + socks5h-нормализация прокси + дружелюбные диагнозы проверки
+python tests/test_youtube_search_flat.py    # 16 — поиск YouTube плоский + схемы прокси (socks5h/socks5, MASQUE-фоллбэк, пин схемы) + диагнозы
 python tests/test_zvuk_stream_418.py        # 14 — антибот Zvuk: 418 → глобальная пауза + линейный интервал (+3 с до 60, −3 с после 10 чистых)
 python tests/test_zvuk_downloader_check.py  #  8 — диагностика «Проверить загрузчик» (Zvuk)
 python tests/test_monitor_zvuk_downgrade.py # 12 — качество из audio_quality + предупреждение о понижении
@@ -971,7 +984,7 @@ python tests/test_scan_artists.py           # 55 — сканер библиот
 node tests/test_downloader_check_ui.js      # 59 — отрисовка проверки, выбор источника/загрузчика, папка нового артиста
 ```
 
-Итого **336 проверок**. UI-набор гоняет настоящий `static/app.js` в песочнице со стабом DOM,
+Итого **340 проверок**. UI-набор гоняет настоящий `static/app.js` в песочнице со стабом DOM,
 поэтому проверяет фактический код интерфейса, а не его копию.
 
 ---

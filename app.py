@@ -553,6 +553,15 @@ def youtube_check():
     c = cfg_mod.load_config()
     try:
         res = yt_mod.downloader_check(c)
+        # Pin the working proxy scheme so downloads reuse it without re-testing
+        # (MASQUE/WARP: socks5h vs plain socks5 is decided empirically here).
+        used = res.get("proxy_used")
+        if res.get("ok") and (c.get("youtube_proxy") or "").strip() and used:
+            scheme = yt_mod._proxy_scheme_of(used)
+            if scheme and (c.get("youtube_proxy_scheme") or "auto") != scheme:
+                c2 = cfg_mod.load_config()
+                c2["youtube_proxy_scheme"] = scheme
+                cfg_mod.save_config(c2)
         return jsonify({"ok": res.get("ok"), "result": res})
     except Exception as e:
         log.exception("YouTube check failed")

@@ -398,7 +398,7 @@ class YtDlpAbortLogger:
             raise RuntimeError("Stop requested")
 
 
-def _base_opts(cfg=None):
+def _base_opts(cfg=None, proxy_override=None):
     cfg = cfg or {}
     cookies_path = _cookies_path()
     opts = {
@@ -427,21 +427,63 @@ def _base_opts(cfg=None):
             else:
                 _log.warning("Cannot load cookies from '%s', working without cookies", browser)
     
-    proxy = ((cfg.get("youtube_proxy") or "").strip()
-             or (cfg.get("proxy") or "").strip())
+    proxy = proxy_override if proxy_override is not None \
+        else _yt_proxy_url(cfg)
     if proxy:
-        # socks5:// resolves DNS LOCALLY (the machine that is blocked!);
-        # socks5h:// asks the proxy (WARP) to resolve — that is exactly what
-        # a censored network needs, otherwise the check fails with
-        # «Failed to resolve 'www.youtube.com'» even when WARP is alive.
-        if proxy.lower().startswith("socks5://"):
-            proxy = "socks5h://" + proxy[len("socks5://"):]
         opts["proxy"] = proxy
-        if (cfg.get("youtube_proxy") or "").strip():
+        if not proxy_override and (cfg.get("youtube_proxy") or "").strip():
             _log.info("YouTube-трафик идёт через отдельный прокси (WARP/VPN), "
                       "остальные источники — напрямую")
 
     return opts
+
+
+def _yt_proxy_url(cfg=None):
+    """The effective yt-dlp proxy URL, honouring the pinned scheme.
+
+    ``youtube_proxy_scheme`` (set by the loader check after it finds a working
+    variant): "auto" upgrades socks5:// to socks5h:// (the PROXY resolves DNS
+    — the local resolver is the blocked one), "socks5h"/"socks5" pin the
+    scheme exactly. WARP running over MASQUE often refuses hostname
+    resolution on its local SOCKS5 — that is what the pins are for.
+    """
+    raw = ((cfg or {}).get("youtube_proxy") or "").strip() \
+        or ((cfg or {}).get("proxy") or "").strip()
+    if not raw:
+        return ""
+    low = raw.lower()
+    scheme = str((cfg or {}).get("youtube_proxy_scheme") or "auto").lower()
+    if scheme == "socks5":
+        if low.startswith("socks5h://"):
+            return "socks5://" + raw[len("socks5h://"):]
+        return raw if low.startswith("socks5://") else raw
+    if scheme == "socks5h" and low.startswith("socks5://"):
+        return "socks5h://" + raw[len("socks5://"):]
+    if low.startswith("socks5://"):   # auto: remote DNS via the proxy
+        return "socks5h://" + raw[len("socks5://"):]
+    return raw
+
+
+def _proxy_variants(proxy):
+    """Ordered proxy URLs to try: socks5h first, plain socks5 as the
+    MASQUE-friendly fallback; explicit schemes pass through as-is."""
+    p = (proxy or "").strip()
+    if not p:
+        return []
+    low = p.lower()
+    if low.startswith("socks5://"):
+        rest = p[len("socks5://"):]
+        return ["socks5h://" + rest, "socks5://" + rest]
+    return [p]
+
+
+def _proxy_scheme_of(url):
+    low = (url or "").lower()
+    if low.startswith("socks5h://"):
+        return "socks5h"
+    if low.startswith("socks5://"):
+        return "socks5"
+    return ""
 
 
 def search_youtube(query, limit=20, cfg=None):
@@ -672,8 +714,8 @@ def _youtube_downloader_check(cfg, test_url, timeout, on_progress=None):
         elif d.get("status") == "finished":
             _progress(on_progress, "convert_done", "Конвертация завершена", 97, "")
 
-    def _probe():
-        opts = _base_opts(cfg)
+    def _probe(proxy_url=None):
+        opts = _base_opts(cfg, proxy_override=proxy_url)
         opts.update({
             "format": "worstaudio/worst",
             "outtmpl": os.path.join(tmp_dir, "probe.%(ext)s"),
@@ -709,7 +751,41 @@ def _youtube_downloader_check(cfg, test_url, timeout, on_progress=None):
             result["message"] = _friendly_probe_error(e, cfg)
             _progress(on_progress, "failed", "Ошибка проверки", 100, str(e)[:200])
 
-    t = threading.Thread(target=_probe, daemon=True)
+    def _probe_all():
+        # Try every proxy scheme: MASQUE-based WARP proxies often refuse
+        # hostname resolution (socks5h fails) while plain socks5 works —
+        # and vice versa. The first working variant wins and its scheme is
+        # reported (and pinned by the caller) so downloads reuse it.
+        raw = ((cfg.get("youtube_proxy") or "").strip()
+               or (cfg.get("proxy") or "").strip())
+        pinned = str(cfg.get("youtube_proxy_scheme") or "auto").lower()
+        if pinned in ("socks5", "socks5h"):
+            # The scheme was already decided by a previous check — use it.
+            variants = [_yt_proxy_url(cfg) or None]
+        else:
+            variants = _proxy_variants(raw) or [None]
+        tried = []
+        for v in variants:
+            if result.get("ok"):
+                break
+            tried.append(v)
+            _probe(v)
+        if result.get("ok"):
+            result["proxy_used"] = tried[-1]
+            if len(tried) > 1:
+                sch = _proxy_scheme_of(result["proxy_used"]) or "прокси"
+                result["message"] = (result.get("message") or "") + \
+                    " (рабочая схема прокси: %s — сохранена)" % sch
+        elif len(tried) > 1:
+            result["message"] = (result.get("message") or "") + \
+                ("\n💡 Проверены обе схемы SOCKS5. Если WARP работает через "
+                 "протокол MASQUE, его локальный прокси часто не резолвит "
+                 "имена — переключите туннель на WireGuard: "
+                 "«warp-cli tunnel protocol set WireGuard», затем "
+                 "«warp-cli disconnect» и «warp-cli connect», и повторите "
+                 "проверку.")
+
+    t = threading.Thread(target=_probe_all, daemon=True)
     t.start()
     t.join(timeout)
 
@@ -721,6 +797,7 @@ def _youtube_downloader_check(cfg, test_url, timeout, on_progress=None):
         # Downgrade to an extraction-only check if the download test failed for
         # reasons unrelated to the downloader (e.g. geo/network), so the user
         # still gets a useful hint rather than a raw traceback.
+        info["proxy_used"] = result.get("proxy_used")
         info["test"] = {
             "ok": bool(result.get("ok")),
             "message": result.get("message") or "",

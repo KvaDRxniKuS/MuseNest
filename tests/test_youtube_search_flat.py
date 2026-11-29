@@ -179,5 +179,106 @@ class FriendlyProbeErrors(unittest.TestCase):
         self.assertIn("cookies", msg.lower())
 
 
+class _ProbeYdl:
+    """Scripted yt-dlp for downloader_check: per-proxy-URL outcome."""
+    outcomes = {}
+    seen_opts = []
+
+    def __init__(self, opts):
+        self._opts = opts
+        _ProbeYdl.seen_opts.append(opts)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+    def download(self, urls):
+        proxy = (self._opts.get("proxy") or "no-proxy")
+        out = self._opts.get("outtmpl", "")
+        outcome = _ProbeYdl.outcomes.get(proxy)
+        if isinstance(outcome, Exception):
+            raise outcome
+        import os as _os
+        _os.makedirs(_os.path.dirname(out), exist_ok=True)
+        with open(out.replace("%(ext)s", "mp3"), "wb") as f:
+            f.write(b"\xff\xfb\x90\x00" + b"\x00" * 400)
+        return 0
+
+
+class ProxySchemeFallback(unittest.TestCase):
+    """MASQUE-based WARP proxies often refuse hostname resolution (socks5h
+    fails) while plain socks5 works. The check tries every scheme and the
+    working one gets pinned for downloads."""
+
+    def setUp(self):
+        self._saved_ydl = yt_mod.yt_dlp.YoutubeDL
+        yt_mod.yt_dlp.YoutubeDL = _ProbeYdl
+        _ProbeYdl.outcomes = {}
+        _ProbeYdl.seen_opts = []
+
+    def tearDown(self):
+        yt_mod.yt_dlp.YoutubeDL = self._saved_ydl
+
+    def test_socks5h_failure_falls_back_to_plain_socks5(self):
+        _ProbeYdl.outcomes = {
+            "socks5h://127.0.0.1:40000": RuntimeError(
+                "Unable to connect to proxy: hostname resolution refused"),
+            "socks5://127.0.0.1:40000": None,   # works
+        }
+
+        info = yt_mod.downloader_check(
+            {"downloader": "youtube",
+             "youtube_proxy": "socks5://127.0.0.1:40000"}, timeout=30)
+
+        self.assertTrue(info["test"]["ok"], "plain socks5 must win")
+        self.assertEqual(info["proxy_used"], "socks5://127.0.0.1:40000")
+        self.assertIn("socks5", info["test"]["message"])
+        proxies = [o.get("proxy") for o in _ProbeYdl.seen_opts]
+        self.assertEqual(proxies, ["socks5h://127.0.0.1:40000",
+                                   "socks5://127.0.0.1:40000"],
+                         "socks5h is tried first, plain socks5 second")
+
+    def test_both_schemes_dead_names_masque(self):
+        _ProbeYdl.outcomes = {
+            "socks5h://127.0.0.1:40000": RuntimeError("proxy refuses"),
+            "socks5://127.0.0.1:40000": RuntimeError("proxy refuses"),
+        }
+
+        info = yt_mod.downloader_check(
+            {"downloader": "youtube",
+             "youtube_proxy": "socks5://127.0.0.1:40000"}, timeout=30)
+
+        self.assertFalse(info["test"]["ok"])
+        self.assertIn("MASQUE", info["test"]["message"])
+        self.assertIn("warp-cli tunnel protocol set WireGuard",
+                      info["test"]["message"])
+
+    def test_a_pinned_scheme_is_not_second_guessed(self):
+        _ProbeYdl.outcomes = {"socks5://127.0.0.1:40000": None}
+
+        info = yt_mod.downloader_check(
+            {"downloader": "youtube", "youtube_proxy": "socks5://127.0.0.1:40000",
+             "youtube_proxy_scheme": "socks5"}, timeout=30)
+
+        self.assertTrue(info["test"]["ok"])
+        proxies = [o.get("proxy") for o in _ProbeYdl.seen_opts]
+        self.assertEqual(proxies, ["socks5://127.0.0.1:40000"],
+                         "the pinned scheme is used as-is, one attempt")
+
+    def test_the_effective_url_honours_the_scheme(self):
+        self.assertEqual(yt_mod._yt_proxy_url(
+            {"youtube_proxy": "socks5://h:1"}), "socks5h://h:1")
+        self.assertEqual(yt_mod._yt_proxy_url(
+            {"youtube_proxy": "socks5://h:1", "youtube_proxy_scheme": "socks5"}),
+            "socks5://h:1")
+        self.assertEqual(yt_mod._yt_proxy_url(
+            {"youtube_proxy": "socks5://h:1", "youtube_proxy_scheme": "socks5h"}),
+            "socks5h://h:1")
+        self.assertEqual(yt_mod._proxy_variants("socks5://h:1"),
+                         ["socks5h://h:1", "socks5://h:1"])
+
+
 if __name__ == "__main__":
     unittest.main()
