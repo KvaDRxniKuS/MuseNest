@@ -127,7 +127,9 @@ class YoutubeProxyChoice(unittest.TestCase):
         opts = yt_mod._base_opts({"proxy": "http://global:1",
                                   "youtube_proxy": "socks5://127.0.0.1:40000"})
 
-        self.assertEqual(opts["proxy"], "socks5://127.0.0.1:40000")
+        self.assertEqual(opts["proxy"], "socks5h://127.0.0.1:40000",
+                         "socks5h: DNS must be resolved BY the proxy — "
+                         "the local resolver is the blocked one")
 
     def test_without_youtube_proxy_the_global_one_is_used(self):
         opts = yt_mod._base_opts({"proxy": "http://global:1"})
@@ -138,6 +140,43 @@ class YoutubeProxyChoice(unittest.TestCase):
         opts = yt_mod._base_opts({})
 
         self.assertNotIn("proxy", opts)
+
+
+class FriendlyProbeErrors(unittest.TestCase):
+    """The check page speaks human, not yt-dlp stack traces: DNS failure
+    points at the network block and the WARP proxy recipe."""
+
+    def test_dns_failure_without_a_proxy_names_the_recipe(self):
+        msg = yt_mod._friendly_probe_error(RuntimeError(
+            "Unable to download API page: HTTPSConnection(host='www.youtube.com', "
+            "port=443): Failed to resolve 'www.youtube.com' "
+            "([Errno 11001] getaddrinfo failed)"), {})
+
+        self.assertIn("DNS", msg)
+        self.assertIn("warp-cli mode proxy", msg)
+        self.assertIn("Прокси только для YouTube", msg)
+
+    def test_dns_failure_with_a_set_proxy_points_at_warp(self):
+        msg = yt_mod._friendly_probe_error(RuntimeError(
+            "Failed to resolve 'www.youtube.com' (getaddrinfo failed)"),
+            {"youtube_proxy": "socks5://127.0.0.1:40000"})
+
+        self.assertIn("не работает", msg)
+        self.assertIn("warp-cli status", msg)
+
+    def test_connection_refused_points_at_the_proxy_process(self):
+        msg = yt_mod._friendly_probe_error(RuntimeError(
+            "HTTPSConnection(host='127.0.0.1', port=40000): Connection refused"),
+            {"youtube_proxy": "socks5://127.0.0.1:40000"})
+
+        self.assertIn("Прокси не отвечает", msg)
+        self.assertIn("warp-cli status", msg)
+
+    def test_bot_check_points_at_cookies(self):
+        msg = yt_mod._friendly_probe_error(RuntimeError(
+            "Sign in to confirm you're not a bot"), {})
+
+        self.assertIn("cookies", msg.lower())
 
 
 if __name__ == "__main__":

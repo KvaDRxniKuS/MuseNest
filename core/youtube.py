@@ -430,6 +430,12 @@ def _base_opts(cfg=None):
     proxy = ((cfg.get("youtube_proxy") or "").strip()
              or (cfg.get("proxy") or "").strip())
     if proxy:
+        # socks5:// resolves DNS LOCALLY (the machine that is blocked!);
+        # socks5h:// asks the proxy (WARP) to resolve — that is exactly what
+        # a censored network needs, otherwise the check fails with
+        # «Failed to resolve 'www.youtube.com'» even when WARP is alive.
+        if proxy.lower().startswith("socks5://"):
+            proxy = "socks5h://" + proxy[len("socks5://"):]
         opts["proxy"] = proxy
         if (cfg.get("youtube_proxy") or "").strip():
             _log.info("YouTube-трафик идёт через отдельный прокси (WARP/VPN), "
@@ -700,7 +706,7 @@ def _youtube_downloader_check(cfg, test_url, timeout, on_progress=None):
                       ", ".join(files) if files else "")
         except Exception as e:
             result["ok"] = False
-            result["message"] = str(e)
+            result["message"] = _friendly_probe_error(e, cfg)
             _progress(on_progress, "failed", "Ошибка проверки", 100, str(e)[:200])
 
     t = threading.Thread(target=_probe, daemon=True)
@@ -831,6 +837,44 @@ def _zvuk_downloader_check(cfg, timeout, on_progress=None):
               "Готово" if info.get("ok") else "Проверка не пройдена", 100,
               info["test"].get("message", ""))
     return info
+
+
+def _friendly_probe_error(e, cfg=None):
+    """A human sentence for the check page instead of a raw yt-dlp stack."""
+    text = " ".join(str(e).split())
+    low = text.lower()
+    ytp = ((cfg or {}).get("youtube_proxy") or "").strip()
+
+    def _tail():
+        return " Техника: " + text[:200] if text else ""
+
+    if ("getaddrinfo failed" in low
+            or "name or service not known" in low
+            or "temporary failure in name resolution" in low
+            or "nodename nor servname" in low):
+        if ytp:
+            return ("YouTube недоступен: DNS не разрешает youtube.com. "
+                    "Прокси «%s» задан, но не работает — проверьте, что WARP "
+                    "запущен («warp-cli status») и порт верен.%s" % (ytp, _tail()))
+        return ("YouTube недоступен: DNS не разрешает youtube.com — доступ "
+                "блокируется на уровне сети. Запустите WARP в режиме прокси "
+                "(«warp-cli mode proxy», SOCKS5 127.0.0.1:40000) и укажите "
+                "socks5://127.0.0.1:40000 в поле «Прокси только для YouTube», "
+                "затем повторите проверку.%s" % _tail())
+    if ("connection refused" in low or "connectionreset" in low
+            or "connection reset" in low or "timed out" in low):
+        if ytp or "127.0.0.1" in text or "localhost" in text:
+            return ("Прокси не отвечает (отказ/таймаут). Похоже, WARP не "
+                    "запущен или режим не «proxy». Проверьте «warp-cli "
+                    "status» и поле «Прокси только для YouTube».%s" % _tail())
+        return ("Сеть не пропускает запрос к YouTube (отказ/таймаут). "
+                "Включите WARP в режиме прокси и укажите его в поле "
+                "«Прокси только для YouTube».%s" % _tail())
+    if "sign in to confirm" in low or "cookies" in low:
+        return ("YouTube требует подтверждение (bot-check). Настройте "
+                "cookies: файл data/cookies.txt или браузер в поле "
+                "«youtube_cookie_browser».%s" % _tail())
+    return text
 
 
 def downloader_check(cfg=None, test_url=_DOWNLOADER_TEST_URL, timeout=45, on_progress=None):
