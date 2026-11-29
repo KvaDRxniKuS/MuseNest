@@ -202,7 +202,7 @@ def _required_modules(req_path: str | None) -> list[tuple[str, str]]:
     if not req_path or not os.path.isfile(req_path):
         return []
     import_map = {"yt-dlp": "yt_dlp", "zvuk-music": "zvuk_music",
-                  "PySocks": "socks"}
+                  "pysocks": "socks", "pillow": "PIL"}
     out = []
     try:
         with open(req_path, encoding="utf-8") as f:
@@ -213,21 +213,27 @@ def _required_modules(req_path: str | None) -> list[tuple[str, str]]:
                 pkg = re.split(r"[<>=!~\[;\s]", line, 1)[0].strip()
                 if not pkg:
                     continue
-                out.append((pkg, import_map.get(pkg, pkg.lower().replace("-", "_"))))
+                out.append((pkg, import_map.get(pkg.lower(),
+                                                pkg.lower().replace("-", "_"))))
     except OSError:
         return []
     return out
 
 
 def _missing_packages(pairs, importer=None) -> list[tuple[str, str]]:
-    """Pairs whose import-name cannot be imported (testable importer hook)."""
+    """Pairs whose import-name cannot be imported (testable importer hook).
+
+    Any import failure counts — not only ImportError: a package whose
+    backend blows up on import (pystray without a display, broken native
+    deps) is unusable and pip is the best repair attempt anyway.
+    """
     if importer is None:
         importer = __import__
     missing = []
     for _pkg, mod in pairs:
         try:
             importer(mod)
-        except ImportError:
+        except Exception:
             missing.append((_pkg, mod))
     return missing
 

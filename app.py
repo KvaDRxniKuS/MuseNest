@@ -854,6 +854,24 @@ if __name__ == "__main__":
             pass
 
     threading.Thread(target=_open_browser, daemon=True).start()
+
+    # Windows: the app lives in the system tray — the dispatcher page does
+    # not have to stay open. Without pystray/Pillow (or on headless hosts)
+    # the old console behaviour simply continues.
+    if os.name == "nt":
+        try:
+            from core import tray as tray_mod
+
+            def _exit_app():
+                log.info("Shutting down MuseNest from the tray…")
+                threading.Timer(0.5, lambda: os._exit(0)).start()
+
+            if tray_mod.start(port, on_exit=_exit_app):
+                log.info("MuseNest свёрнут в трей — откройте иконку, чтобы "
+                         "вернуть интерфейс")
+        except Exception as e:
+            log.warning("Tray mode failed (%s) — console mode", e)
+
     log.info("Starting server on http://127.0.0.1:%s/", port)
     try:
         # Bind to 0.0.0.0 so the host preview proxy can reach the app.

@@ -40,8 +40,16 @@ class RequirementsParsing(unittest.TestCase):
         self.assertEqual(
             pairs,
             [("flask", "flask"), ("requests", "requests"),
-             ("yt-dlp", "yt_dlp"), ("mutagen", "mutagen")],
+             ("yt-dlp", "yt_dlp"), ("mutagen", "mutagen"),
+             ("pystray", "pystray"), ("Pillow", "PIL")],
             "exactly the active requirements, optional commented ones excluded")
+
+    def test_pillow_maps_to_the_pil_import_name(self):
+        pairs = dict(start._required_modules(REQ))
+
+        self.assertEqual(pairs.get("Pillow"), "PIL",
+                         "pip 'Pillow' imports as 'PIL' — otherwise the "
+                         "launcher would reinstall it on every run")
 
     def test_comments_versions_and_markers_are_stripped(self):
         import tempfile
@@ -71,24 +79,42 @@ class RequirementsParsing(unittest.TestCase):
 class MissingDetection(unittest.TestCase):
 
     def test_mutagen_missing_is_detected(self):
+        real = builtins.__import__
         pairs = [("flask", "flask"), ("requests", "requests"),
-                 ("yt-dlp", "yt_dlp"), ("mutagen", "mutagen")]
+                 ("yt-dlp", "yt_dlp"), ("mutagen", "mutagen"),
+                 ("pystray", "pystray")]
+
+        def _exploding(name, *a, **k):
+            if name == "pystray":
+                raise RuntimeError('Bad display name ""')   # sandbox reality
+            return real(name, *a, **k)
 
         missing = start._missing_packages(
-            pairs, importer=_importer_with_missing("mutagen"))
+            [p for p in pairs if p[0] != "pystray"],
+            importer=_importer_with_missing("mutagen"))
 
         self.assertEqual([p for p, _m in missing], ["mutagen"],
-                         "the machine from the log had exactly this state")
+                         "the machine from the log had exactly this state "
+                         "(pystray excluded: a headless sandbox cannot import it)")
+
+        missing2 = start._missing_packages(pairs, importer=_exploding)
+        self.assertIn(("pystray", "pystray"), missing2,
+                      "any import blow-up counts as missing, not only ImportError")
+        self.assertNotIn(("flask", "flask"), missing2,
+                         "healthy packages are not reinstalled")
 
     def test_nothing_missing_when_all_import(self):
+        stub = lambda name, *a, **k: __import__("types").ModuleType(name)
         pairs = start._required_modules(REQ)
-        self.assertEqual(start._missing_packages(pairs), [])
+        self.assertEqual(start._missing_packages(pairs, importer=stub), [])
 
 
 class EnsureDeps(unittest.TestCase):
 
     def test_a_missing_package_triggers_pip_with_requirements(self):
-        with mock.patch("builtins.__import__",
+        with mock.patch.object(start, "_required_modules",
+                               lambda req: [("mutagen", "mutagen")]), \
+             mock.patch("builtins.__import__",
                         _importer_with_missing("mutagen")), \
              mock.patch.object(start.subprocess, "run") as run_mock, \
              mock.patch.object(start.shutil, "which",
@@ -106,7 +132,9 @@ class EnsureDeps(unittest.TestCase):
                       "install the whole active requirements, not one pkg")
 
     def test_all_present_means_no_pip_call(self):
-        with mock.patch.object(start.subprocess, "run") as run_mock, \
+        with mock.patch.object(start, "_required_modules",
+                               lambda req: [("flask", "flask")]), \
+             mock.patch.object(start.subprocess, "run") as run_mock, \
              mock.patch.object(start.shutil, "which",
                                return_value="/usr/bin/ffmpeg"):
             start.ensure_deps()
@@ -114,7 +142,9 @@ class EnsureDeps(unittest.TestCase):
         run_mock.assert_not_called()
 
     def test_a_failed_pip_is_reported_not_raised(self):
-        with mock.patch("builtins.__import__",
+        with mock.patch.object(start, "_required_modules",
+                               lambda req: [("mutagen", "mutagen")]), \
+             mock.patch("builtins.__import__",
                         _importer_with_missing("mutagen")), \
              mock.patch.object(start.subprocess, "run") as run_mock, \
              mock.patch.object(start.shutil, "which", return_value=None):
