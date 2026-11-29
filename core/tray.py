@@ -38,6 +38,62 @@ def _icon_image():
     return img
 
 
+# ---------------------------------------------------------------------------
+# «Запуск при старте системы» (Windows): a tiny hidden-run VBS in the user's
+# Startup folder launches run.bat, which starts pythonw in the background.
+# ---------------------------------------------------------------------------
+
+_STARTUP_VBS = "MuseNest_autostart.vbs"
+
+
+def _startup_dir():
+    base = os.environ.get("APPDATA")
+    if not base:
+        return None
+    return os.path.join(base, "Microsoft", "Windows",
+                        "Start Menu", "Programs", "Startup")
+
+
+def _vbs_path():
+    d = _startup_dir()
+    return os.path.join(d, _STARTUP_VBS) if d else None
+
+
+def autostart_enabled():
+    p = _vbs_path()
+    return bool(p) and os.path.exists(p)
+
+
+def autostart_enable():
+    """Write the hidden-run launcher into the Startup folder."""
+    p = _vbs_path()
+    if not p:
+        return False
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    bat = os.path.join(root, "run.bat")
+    try:
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        with open(p, "w", encoding="utf-8") as f:
+            # 0 = a fully hidden window; run.bat itself starts pythonw
+            f.write('CreateObject("WScript.Shell").Run """%s""", 0, False'
+                    % bat)
+        return True
+    except OSError as e:
+        status.log.warning("Не удалось включить автозапуск: %s", e)
+        return False
+
+
+def autostart_disable():
+    p = _vbs_path()
+    if p and os.path.exists(p):
+        try:
+            os.remove(p)
+            return True
+        except OSError as e:
+            status.log.warning("Не удалось отключить автозапуск: %s", e)
+    return False
+
+
 def start(port, on_exit=None):
     """Attach the tray icon (detached thread). True on success.
 
@@ -71,10 +127,27 @@ def start(port, on_exit=None):
                     pass
             threading.Timer(0.7, lambda: os._exit(0)).start()
 
-        menu = pystray.Menu(
-            pystray.MenuItem("Открыть MuseNest", _open, default=True),
-            pystray.MenuItem("Выход", _quit),
-        )
+        def _toggle_autostart(icon=None, item=None):
+            if autostart_enabled():
+                autostart_disable()
+                msg = "Автозапуск выключен"
+            else:
+                ok = autostart_enable()
+                msg = "Автозапуск включён" if ok else "Автозапуск недоступен"
+            status.log.info("MuseNest: %s (при старте системы)", msg)
+            if icon:
+                try:
+                    icon.notify(msg, "MuseNest")
+                except Exception:
+                    pass
+
+        items = [pystray.MenuItem("Открыть MuseNest", _open, default=True)]
+        if os.name == "nt":
+            items.append(pystray.MenuItem(
+                "Запуск при старте системы", _toggle_autostart,
+                checked=lambda item: autostart_enabled()))
+        items.append(pystray.MenuItem("Выход", _quit))
+        menu = pystray.Menu(*items)
         icon = pystray.Icon(
             "MuseNest", _icon_image(),
             title="MuseNest — работает в фоне (http://127.0.0.1:%d)" % port,

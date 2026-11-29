@@ -119,5 +119,26 @@ class YoutubeSearchFlat(unittest.TestCase):
                          "the exact-title flat hit wins")
 
 
+class YoutubeProxyChoice(unittest.TestCase):
+    """«Прокси только для YouTube»: yt-dlp через WARP (socks5 на 40000),
+    остальные источники — по общему прокси или напрямую."""
+
+    def test_youtube_proxy_wins_over_the_global_one(self):
+        opts = yt_mod._base_opts({"proxy": "http://global:1",
+                                  "youtube_proxy": "socks5://127.0.0.1:40000"})
+
+        self.assertEqual(opts["proxy"], "socks5://127.0.0.1:40000")
+
+    def test_without_youtube_proxy_the_global_one_is_used(self):
+        opts = yt_mod._base_opts({"proxy": "http://global:1"})
+
+        self.assertEqual(opts["proxy"], "http://global:1")
+
+    def test_no_proxy_at_all(self):
+        opts = yt_mod._base_opts({})
+
+        self.assertNotIn("proxy", opts)
+
+
 if __name__ == "__main__":
     unittest.main()

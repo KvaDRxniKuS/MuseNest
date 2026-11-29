@@ -427,10 +427,14 @@ def _base_opts(cfg=None):
             else:
                 _log.warning("Cannot load cookies from '%s', working without cookies", browser)
     
-    proxy = (cfg.get("proxy") or "").strip()
+    proxy = ((cfg.get("youtube_proxy") or "").strip()
+             or (cfg.get("proxy") or "").strip())
     if proxy:
         opts["proxy"] = proxy
-    
+        if (cfg.get("youtube_proxy") or "").strip():
+            _log.info("YouTube-трафик идёт через отдельный прокси (WARP/VPN), "
+                      "остальные источники — напрямую")
+
     return opts
 
 

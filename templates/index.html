@@ -7,7 +7,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;800&family=JetBrains+Mono:wght@400;700&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="/static/style.css?v=0.5.28">
+<link rel="stylesheet" href="/static/style.css?v=0.5.29">
 </head>
 <body>
 <div class="container">
@@ -116,6 +116,10 @@
       <div class="field">
         <label for="proxyUrl" id="proxyUrlLabel">Прокси (если нужен VPN для всех запросов)</label>
         <input id="proxyUrl" type="text" placeholder="socks5://127.0.0.1:1080 или http://proxy:8080">
+      </div>
+      <div class="field">
+        <label for="ytProxyUrl" id="ytProxyUrlLabel">Прокси только для YouTube (напр. WARP: socks5://127.0.0.1:40000)</label>
+        <input id="ytProxyUrl" type="text" placeholder="socks5://127.0.0.1:40000 (warp-cli mode proxy)">
       </div>
       <div class="field">
         <label for="saveFolder" id="saveFolderLabel">Папка сохранения</label>
@@ -324,7 +328,7 @@
   </div>
 </div>
 
-<script src="/static/app.js?v=0.5.28"></script>
+<script src="/static/app.js?v=0.5.29"></script>
 </body>
 </html>
 

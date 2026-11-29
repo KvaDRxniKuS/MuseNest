@@ -1,7 +1,6 @@
 import os
 import sys
 import threading
-import webbrowser
 import datetime
 import logging
 import time
@@ -846,14 +845,8 @@ if __name__ == "__main__":
     threading.Thread(target=_tag_backfill, daemon=True).start()
     port = int(os.environ.get("PORT", 5000))
 
-    def _open_browser():
-        time.sleep(1.5)
-        try:
-            webbrowser.open(f"http://127.0.0.1:{port}/")
-        except Exception:
-            pass
-
-    threading.Thread(target=_open_browser, daemon=True).start()
+    # No auto-open of the site: the tray icon's left click (or «Открыть
+    # MuseNest») is what summons the dispatcher, on demand.
 
     # Windows: the app lives in the system tray — the dispatcher page does
     # not have to stay open. Without pystray/Pillow (or on headless hosts)

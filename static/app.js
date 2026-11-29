@@ -309,6 +309,8 @@ function populateForm() {
   if (ytcEl) ytcEl.value = config.youtube_cookie_browser || "";
   const prxEl = document.getElementById("proxyUrl");
   if (prxEl) prxEl.value = config.proxy || "";
+  const ytPrxEl = document.getElementById("ytProxyUrl");
+  if (ytPrxEl) ytPrxEl.value = config.youtube_proxy || "";
   const zvukEl = document.getElementById("zvukToken");
   if (zvukEl) zvukEl.value = config.zvuk_token || "";
   const yaTokEl = document.getElementById("yandexToken");
@@ -354,6 +356,7 @@ async function saveSettings() {
     fallback_to_closest: document.getElementById("fallback").checked,
     youtube_cookie_browser: (document.getElementById("ytCookieBrowser") || {}).value || "",
     proxy: (document.getElementById("proxyUrl") || {}).value || "",
+    youtube_proxy: (document.getElementById("ytProxyUrl") || {}).value || "",
     zvuk_token: (document.getElementById("zvukToken") || {}).value || "",
     yandex_token: (document.getElementById("yandexToken") || {}).value || "",
     music_source: (document.getElementById("musicSource") || {}).value || config.music_source || "deezer",
