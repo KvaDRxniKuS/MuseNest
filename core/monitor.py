@@ -337,7 +337,8 @@ def process_track(track, spot_artist, cfg, worker_id=1):
     final = out_no_ext + ".mp3"
     tags_mod.tag_mp3(final, spot_artist, track_name, album_name,
                      cover_url=covers_mod.get_cover_url(spot_artist,
-                                                        album_name, cfg))
+                                                        album_name, cfg),
+                     source_url=used.get("webpage_url") or used.get("url"))
     db_mod.add_track(spot_artist, track_name, track["id"],
                      used["id"], final, dur)
 
@@ -458,7 +459,8 @@ def _force_one(tm, cfg, worker_id):
         final = out_no_ext + ".mp3"
         tags_mod.tag_mp3(final, spot_artist, track_name, album_name,
                          cover_url=covers_mod.get_cover_url(spot_artist,
-                                                            album_name, cfg))
+                                                            album_name, cfg),
+                         source_url=used.get("webpage_url") or used.get("url"))
         db_mod.add_track(spot_artist, track_name, track_id, used.get("id", ""), final, dur)
         lib_mod.update_track_status(spot_artist, album_name, track_id, downloaded=True, no_match=False, error_code="")
         status.inc("downloaded")

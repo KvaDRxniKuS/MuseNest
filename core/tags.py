@@ -12,6 +12,7 @@ writer/reader takes over when it is missing — tagging must work everywhere,
 including machines where `pip install mutagen` has not happened yet.
 """
 import os
+import re
 
 from . import status
 from . import db as db_mod
@@ -105,6 +106,14 @@ def _read_fallback_frames(path):
             continue
         if text:
             out[key] = text
+    woas = frames.get("WOAS")
+    if woas:
+        try:
+            url = woas.decode("latin-1", "replace").rstrip("\x00").strip()
+            if url:
+                out["source"] = url
+        except Exception:
+            pass
     return out
 
 
@@ -126,8 +135,25 @@ def _apic_frame(cover_bytes):
     return b"APIC" + _syncsafe(len(payload)) + b"\x00\x00" + payload
 
 
-def _write_id3_fallback(path, artist, title, album, cover_bytes=None):
-    """Prepend a fresh ID3v2.3 tag (TPE1/TIT2/TALB/APIC) to the mp3 data."""
+def _utf16z(text):
+    return b"\xff\xfe" + str(text).encode("utf-16-le") + b"\x00\x00"
+
+
+def _comm_frame(desc, text):
+    """A v2.3 COMM (comment) frame: enc lang:3 desc\0 text\0."""
+    payload = b"\x01" + b"rus" + _utf16z(desc) + _utf16z(text)
+    return b"COMM" + _syncsafe(len(payload)) + b"\x00\x00" + payload
+
+
+def _woas_frame(url):
+    """A v2.3 WOAS (official audio source webpage) frame: raw URL."""
+    payload = str(url).encode("latin-1", "replace") + b"\x00"
+    return b"WOAS" + _syncsafe(len(payload)) + b"\x00\x00" + payload
+
+
+def _write_id3_fallback(path, artist, title, album, cover_bytes=None,
+                        source_url=None):
+    """Prepend a fresh ID3v2.3 tag (TPE1/TIT2/TALB/APIC/COMM/WOAS)."""
     try:
         with open(path, "rb") as f:
             data = f.read()
@@ -142,6 +168,9 @@ def _write_id3_fallback(path, artist, title, album, cover_bytes=None):
                 frames += _text_frame(fid, val)
         if cover_bytes:
             frames += _apic_frame(cover_bytes)
+        if source_url:
+            frames += _comm_frame("MuseNest", source_url)
+            frames += _woas_frame(source_url)
         if not frames:
             return False
         tag = b"ID3\x03\x00\x00" + _syncsafe(len(frames)) + frames
@@ -177,6 +206,9 @@ def _get_frames(path):
             frames = id3.getall(fid)
             if frames and frames[0].text:
                 out[key] = str(frames[0].text[0] or "")
+        woas = id3.getall("WOAS")
+        if woas and woas[0].url:
+            out["source"] = str(woas[0].url)
         return out
     return _read_fallback_frames(path)
 
@@ -194,13 +226,13 @@ def has_cover(path):
 
 
 def tag_mp3(path, artist, title=None, album=None, cover_url=None,
-            cover_bytes=None):
-    """Write artist/title/album (+ optional embedded cover) into ID3 tags.
+            cover_bytes=None, source_url=None):
+    """Write artist/title/album (+ optional cover and source URL) into ID3.
 
-    ``cover_bytes`` overrides a fetch of ``cover_url`` (the caller may have
-    cached the image already). Returns True when the file was (re)tagged,
-    False when it already carried exactly these tags (no rewrite — mtimes
-    stay untouched on re-runs) or when the file is gone.
+    ``source_url`` (a YouTube video page) is stored twice for maximum
+    player coverage: the standard WOAS «источник» frame and the COMMENT
+    field. When ``source_url`` is given but the file carries a different
+    one, the file is re-tagged (an upgrade pass links old files too).
     """
     if not path or not str(path).lower().endswith(".mp3") or not os.path.exists(path):
         return False
@@ -209,13 +241,15 @@ def tag_mp3(path, artist, title=None, album=None, cover_url=None,
     same = (cur.get("artist", "").casefold() == str(artist or "").casefold()
             and (title is None or cur.get("title", "") == str(title))
             and (album is None or cur.get("album", "") == str(album))
-            and (not want_cover or has_cover(path)))
+            and (not want_cover or has_cover(path))
+            and (source_url is None or cur.get("source", "") == str(source_url)))
     if same:
         return False
     if cover_bytes is None and cover_url is not None:
         from . import covers as cov_mod
         cover_bytes = cov_mod.get_cover_bytes(cover_url)
     if _HAVE_MUTAGEN:
+        from mutagen.id3 import APIC, WOAS, COMM
         id3 = ID3()
         if artist:
             id3.add(TPE1(encoding=3, text=str(artist)))
@@ -224,10 +258,15 @@ def tag_mp3(path, artist, title=None, album=None, cover_url=None,
         if album:
             id3.add(TALB(encoding=3, text=str(album)))
         if cover_bytes:
-            from mutagen.id3 import APIC
             id3.delall("APIC")
             id3.add(APIC(encoding=3, mime=_cover_mime(cover_bytes), type=3,
                          desc="Cover", data=cover_bytes))
+        if source_url:
+            id3.delall("WOAS")
+            id3.delall("COMM")
+            id3.add(WOAS(url=str(source_url)))
+            id3.add(COMM(encoding=3, lang="rus", desc="MuseNest",
+                         text=str(source_url)))
         try:
             id3.save(path, v2_version=3)
             return True
@@ -236,7 +275,7 @@ def tag_mp3(path, artist, title=None, album=None, cover_url=None,
             return False
     _note_fallback()
     return _write_id3_fallback(path, artist, title, album,
-                               cover_bytes=cover_bytes)
+                               cover_bytes=cover_bytes, source_url=source_url)
 
 
 def _disk_rows(save_folder, seen):
@@ -264,14 +303,31 @@ def _disk_rows(save_folder, seen):
     return rows
 
 
-def _tag_with_cover(path, artist, title, album, cfg, stats):
+_YT_ID_RE = re.compile(r"^[A-Za-z0-9_-]{11}$")
+
+
+def _source_from_row(row):
+    """The YouTube page URL for a db row — only real YT ids count.
+
+    Zvuk downloads store their own (numeric/zvuk-) id in youtube_id; a link
+    to a nonexistent video would be worse than no link.
+    """
+    yid = str(row.get("youtube_id") or "").strip()
+    if yid and not yid.isdigit() and not yid.lower().startswith("zvuk-") \
+            and _YT_ID_RE.match(yid):
+        return "https://www.youtube.com/watch?v=" + yid
+    return None
+
+
+def _tag_with_cover(path, artist, title, album, cfg, stats, source_url=None):
     """tag_mp3 + cover resolution (skipped entirely when a cover is present)."""
     try:
         cover_url = None
         if artist and album and not has_cover(path):
             from . import covers as cov_mod
             cover_url = cov_mod.get_cover_url(artist, album, cfg)
-        if tag_mp3(path, artist, title, album or None, cover_url=cover_url):
+        if tag_mp3(path, artist, title, album or None, cover_url=cover_url,
+                   source_url=source_url):
             stats["tagged"] += 1
         else:
             stats["skipped"] += 1
@@ -308,7 +364,8 @@ def backfill_tags(cfg=None):
             seen.add(os.path.abspath(path))
             album = os.path.basename(os.path.dirname(os.path.abspath(path)))
             _tag_with_cover(path, r.get("artist"), r.get("track"), album,
-                            cfg, stats)
+                            cfg, stats,
+                            source_url=_source_from_row(r))
         if cfg is None:
             from . import config as cfg_mod
             try:

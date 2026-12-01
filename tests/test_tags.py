@@ -212,6 +212,93 @@ class FallbackWriter(unittest.TestCase):
                          "a missing mutagen must not skip the backfill")
 
 
+class SourceLink(unittest.TestCase):
+    """«в метадату прописывается ссылка на видео»: the YouTube page lands in
+    WOAS (источник) + COMMENT, and the backfill adds links to old files from
+    the tracks DB (real YT ids only — never for zvuk downloads)."""
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+
+    def test_the_url_is_written_into_woas_and_comment(self):
+        p = _minimal_mp3(os.path.join(self.dir, "Track.mp3"))
+        url = "https://www.youtube.com/watch?v=vid_alive"
+
+        self.assertTrue(tags_mod.tag_mp3(
+            p, "Три дня дождя", "Привычка", "Альбом", source_url=url))
+
+        id3 = ID3(p)
+        self.assertEqual(str(id3.getall("WOAS")[0].url), url)
+        self.assertEqual(str(id3.getall("COMM")[0].text[0]), url)
+
+    def test_the_same_url_means_no_rewrite(self):
+        p = _minimal_mp3(os.path.join(self.dir, "Track.mp3"))
+        url = "https://www.youtube.com/watch?v=vid_alive"
+        tags_mod.tag_mp3(p, "Три дня дождя", "Привычка", "Альбом",
+                         source_url=url)
+        mtime = os.path.getmtime(p)
+
+        self.assertFalse(tags_mod.tag_mp3(
+            p, "Три дня дождя", "Привычка", "Альбом", source_url=url))
+        self.assertEqual(os.path.getmtime(p), mtime)
+
+    def test_a_changed_url_retags_the_file(self):
+        p = _minimal_mp3(os.path.join(self.dir, "Track.mp3"))
+        tags_mod.tag_mp3(p, "Три дня дождя", "Привычка", "Альбом",
+                         source_url="https://www.youtube.com/watch?v=old00000001")
+
+        self.assertTrue(tags_mod.tag_mp3(
+            p, "Три дня дождя", "Привычка", "Альбом",
+            source_url="https://www.youtube.com/watch?v=new00000001"))
+        self.assertEqual(
+            str(ID3(p).getall("WOAS")[0].url),
+            "https://www.youtube.com/watch?v=new00000001")
+
+    def test_the_fallback_writer_stores_the_url_too(self):
+        saved = tags_mod._HAVE_MUTAGEN
+        tags_mod._HAVE_MUTAGEN = False
+        tags_mod._FALLBACK_NOTED = True
+        try:
+            p = _minimal_mp3(os.path.join(self.dir, "Track.mp3"))
+            url = "https://www.youtube.com/watch?v=vid_alive"
+
+            self.assertTrue(tags_mod.tag_mp3(
+                p, "Три дня дождя", "Привычка", "Альбом", source_url=url))
+
+            # mutagen verifies what the fallback wrote
+            id3 = ID3(p)
+            self.assertEqual(str(id3.getall("WOAS")[0].url), url)
+            self.assertEqual(str(id3.getall("COMM")[0].text[0]), url)
+        finally:
+            tags_mod._HAVE_MUTAGEN = saved
+
+    def test_backfill_adds_links_from_the_db_but_not_for_zvuk(self):
+        album_dir = os.path.join(self.dir, "Три дня дождя", "Альбом")
+        os.makedirs(album_dir)
+        yt_file = _minimal_mp3(os.path.join(album_dir, "Привычка.mp3"))
+        zvuk_file = _minimal_mp3(os.path.join(album_dir, "Комета.mp3"))
+        saved = tags_mod.db_mod.get_all_tracks
+        tags_mod.db_mod.get_all_tracks = lambda limit=1000: [
+            {"artist": "Три дня дождя", "track": "Привычка",
+             "youtube_id": "dQw4w9WgXcQ", "filepath": yt_file},
+            {"artist": "Три дня дождя", "track": "Комета",
+             "youtube_id": "3862635281",   # a zvuk id stored as youtube_id
+             "filepath": zvuk_file},
+        ]
+        try:
+            stats = tags_mod.backfill_tags({"save_folder": self.dir})
+        finally:
+            tags_mod.db_mod.get_all_tracks = saved
+
+        self.assertEqual(
+            str(ID3(yt_file).getall("WOAS")[0].url),
+            "https://www.youtube.com/watch?v=dQw4w9WgXcQ")
+        self.assertEqual(ID3(zvuk_file).getall("WOAS"), [],
+                         "a zvuk download must never get a fake YT link")
+        self.assertEqual(stats["tagged"], 2,
+                         "both files got text tags; only one got a link")
+
+
 class FutureDownloads(unittest.TestCase):
     """Every freshly downloaded file is tagged at the moment it appears."""
 
