@@ -1,5 +1,8 @@
 import re
 
+from . import qualifiers
+from . import status
+
 _CLEAN_RE = re.compile(r"\(.*?\)|\[.*?\]")
 
 
@@ -28,11 +31,23 @@ def rank_matches(results, spotify_duration_ms, track_name, artist_name,
         return [], "ERR-3"
 
     candidates = []
+    dropped = 0
     for r in results:
-        title_l = (r.get("title") or "").lower()
+        title = r.get("title") or ""
+        title_l = title.lower()
         if any(b in title_l for b in blacklist_l):
             continue
+        # Vocal-stripped uploads (karaoke/минус/instrumental) never download;
+        # performances (live/концерт/cover) rank below any clean candidate.
+        cls = qualifiers.classify(title, track_name, artist_name)
+        if cls == "drop":
+            dropped += 1
+            continue
+        r = dict(r)
+        r["_penalty"] = 1 if cls == "penalty" else 0
         candidates.append(r)
+    if dropped:
+        status.log.debug("Matcher: %d vocal-stripped candidates dropped", dropped)
 
     if not candidates:
         return [], "ERR-3"  # All blacklisted - never bypass blacklist!
@@ -46,12 +61,13 @@ def rank_matches(results, spotify_duration_ms, track_name, artist_name,
 
     have_dur = sp_sec > 0 and any((r.get("duration") or 0) > 0 for r in pool)
     if not have_dur:
+        pool = sorted(pool, key=lambda r: r["_penalty"])   # stable: ties keep search order
         return pool, None
 
     def _diff(r):
         return abs((r.get("duration") or 0) - sp_sec)
 
-    pool = sorted(pool, key=_diff)   # stable: ties keep the search order
+    pool = sorted(pool, key=lambda r: (r["_penalty"], _diff(r)))
     if _diff(pool[0]) <= tolerance_sec or fallback:
         return pool, None
     return [], "ERR-2"  # Duration mismatch

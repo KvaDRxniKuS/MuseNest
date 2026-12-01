@@ -9,6 +9,7 @@ import threading
 import yt_dlp
 
 from . import status
+from . import qualifiers
 
 _BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 _UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
@@ -315,15 +316,30 @@ def search_in_channels(channels, track_name, artist_name, limit=20, cfg=None):
 
     scored = []
     seen_ids = set()
+    skipped = 0
     for u in normalized:
         for e in _extract_channel_videos(u):
             if e["id"] in seen_ids:
                 continue
+            # Qualifiers first: concerts/covers rank below clean records,
+            # vocal-stripped uploads (karaoke/минус/instrumental) are never
+            # offered at all — regardless of the user's blacklist.
+            cls = qualifiers.classify(e.get("title"), track_name, artist_name)
+            if cls == "drop":
+                skipped += 1
+                _log.debug("Channel search: vocal-stripped upload skipped: %r",
+                           e.get("title"))
+                continue
             score = _channel_score(e["title"], track_tokens, artist_tokens)
             if score <= 0.0:
                 continue
+            if cls == "penalty":
+                score -= 1.2   # a live/cover version loses to any clean one
             seen_ids.add(e["id"])
             scored.append((score, e))
+    if skipped:
+        _log.info("Zone-поиск: отброшено %d записей без vocals/концертных "
+                  "квалификаторов", skipped)
     scored.sort(key=lambda pair: -pair[0])
     return [dict(e) for _s, e in scored[:max(1, limit)]]
 
