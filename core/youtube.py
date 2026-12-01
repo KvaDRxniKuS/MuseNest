@@ -295,7 +295,8 @@ def clear_channel_cache():
         _CHANNEL_CACHE.clear()
 
 
-def search_in_channels(channels, track_name, artist_name, limit=20, cfg=None):
+def search_in_channels(channels, track_name, artist_name, limit=20, cfg=None,
+                       album_name=None):
     """Search only inside the artist's own YouTube channel(s).
 
     Returns results shaped like :func:`search_youtube` output so the normal
@@ -303,6 +304,12 @@ def search_in_channels(channels, track_name, artist_name, limit=20, cfg=None):
     what gets through, unrelated uploads (the "wrong-artist garbage") are
     filtered out. An empty list means "nothing plausible in the zone" — the
     caller must NOT fall back to a global search when channels were given.
+
+    Qualifier pairing (see core/qualifiers.py): vocal-stripped uploads are
+    dropped outright, and each family mismatch with the expected version
+    (track name + album, e.g. an «Акустика» album) costs 1.2 score points —
+    so an acoustic track ranks acoustic uploads above studio ones and vice
+    versa.
     """
     track_tokens = _title_tokens(track_name)
     artist_tokens = _title_tokens(artist_name)
@@ -314,6 +321,7 @@ def search_in_channels(channels, track_name, artist_name, limit=20, cfg=None):
     if not normalized or not track_tokens:
         return []
 
+    expected = qualifiers.expected_families(track_name, album_name, artist_name)
     scored = []
     seen_ids = set()
     skipped = 0
@@ -321,11 +329,9 @@ def search_in_channels(channels, track_name, artist_name, limit=20, cfg=None):
         for e in _extract_channel_videos(u):
             if e["id"] in seen_ids:
                 continue
-            # Qualifiers first: concerts/covers rank below clean records,
-            # vocal-stripped uploads (karaoke/минус/instrumental) are never
-            # offered at all — regardless of the user's blacklist.
-            cls = qualifiers.classify(e.get("title"), track_name, artist_name)
-            if cls == "drop":
+            info = qualifiers.analyze(e.get("title"), track_name,
+                                      artist_name, album_name)
+            if info["drop"]:
                 skipped += 1
                 _log.debug("Channel search: vocal-stripped upload skipped: %r",
                            e.get("title"))
@@ -333,8 +339,11 @@ def search_in_channels(channels, track_name, artist_name, limit=20, cfg=None):
             score = _channel_score(e["title"], track_tokens, artist_tokens)
             if score <= 0.0:
                 continue
-            if cls == "penalty":
-                score -= 1.2   # a live/cover version loses to any clean one
+            mismatch = qualifiers.penalty(info["families"], expected)
+            if mismatch:
+                # Differing versions stay as a last resort, never outrank
+                # a matching one.
+                score = max(score - 1.2 * mismatch, 0.01)
             seen_ids.add(e["id"])
             scored.append((score, e))
     if skipped:

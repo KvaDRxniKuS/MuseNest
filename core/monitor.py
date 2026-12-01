@@ -193,7 +193,8 @@ def process_track(track, spot_artist, cfg, worker_id=1):
             status.log.info("Поиск по каналу артиста (%d шт.) для %s - %s",
                             len(channels), spot_artist, track_name)
             results = yt_mod.search_in_channels(channels, track_name, spot_artist,
-                                                limit=20, cfg=cfg)
+                                                limit=20, cfg=cfg,
+                                                album_name=track.get("album_name"))
             if not results:
                 status.log.warning("В каналах артиста %s ничего похожего на %r не найдено "
                                    "(глобальный поиск отключён)", spot_artist, track_name)
@@ -225,6 +226,7 @@ def process_track(track, spot_artist, cfg, worker_id=1):
         results, dur, track_name, spot_artist,
         cfg["blacklist"], cfg["duration_tolerance_sec"],
         cfg["fallback_to_closest"],
+        album_name=track.get("album_name"),
     )
     if not best:
         status.log.warning("No suitable YouTube match for %s - %s (Code: %s)",
@@ -282,6 +284,7 @@ def process_track(track, spot_artist, cfg, worker_id=1):
         results, dur, track_name, spot_artist,
         cfg["blacklist"], cfg["duration_tolerance_sec"],
         cfg["fallback_to_closest"],
+        album_name=track.get("album_name"),
     )
     used = None
     last_err = None
@@ -395,7 +398,8 @@ def _force_one(tm, cfg, worker_id):
                 status.log.info("Форс-поиск по каналу артиста (%d шт.) для %s - %s",
                                 len(channels), spot_artist, track_name)
                 results = yt_mod.search_in_channels(channels, track_name, spot_artist,
-                                                    limit=20, cfg=cfg)
+                                                    limit=20, cfg=cfg,
+                                                    album_name=album_name)
             else:
                 results = yt_mod.search_youtube(f"{spot_artist} {track_name}", limit=20, cfg=cfg)
         except Exception as e:
@@ -416,6 +420,7 @@ def _force_one(tm, cfg, worker_id):
             results, dur, track_name, spot_artist,
             cfg.get("blacklist", []), cfg.get("duration_tolerance_sec", 15),
             cfg.get("fallback_to_closest", False),
+            album_name=album_name,
         )
         if not pool:
             # Forced mode: still attempt the first hits instead of failing the match step.

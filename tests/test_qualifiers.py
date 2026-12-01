@@ -124,6 +124,101 @@ class ChannelZone(unittest.TestCase):
                          "vocal-stripped uploads are invisible to the zone")
 
 
+class VersionPairing(unittest.TestCase):
+    """«акустик — акустик, обычный — обычный»: the expected version comes
+    from the track's own name + album, and pairing works both ways."""
+
+    STUDIO = {"id": "studio", "title": "Три дня дождя — Привычка",
+              "duration": 200}
+    ACOUSTIC = {"id": "acoustic",
+                "title": "Три дня дождя — Привычка (Acoustic)",
+                "duration": 240}
+    LIVE = {"id": "live", "title": "Три дня дождя — Привычка (Live)",
+            "duration": 210}
+
+    def test_expected_families_come_from_the_album_name(self):
+        self.assertEqual(
+            qual.expected_families("Привычка", "Акустика", "Три дня дождя"),
+            {"acoustic"})
+        self.assertEqual(
+            qual.expected_families("Привычка", "Обычный альбом", "ТДД"),
+            set())
+
+    def test_acoustic_album_track_prefers_the_acoustic_upload(self):
+        pool, err = mat.rank_matches(
+            [self.STUDIO, self.ACOUSTIC, self.LIVE], 240000, "Привычка",
+            "Три дня дождя", [], 15, True, album_name="Акустика")
+
+        self.assertIsNone(err)
+        self.assertEqual([r["id"] for r in pool],
+                         ["acoustic", "studio", "live"],
+                         "акустик — акустик; студия и live — запасные")
+
+    def test_regular_album_track_prefers_the_studio_upload(self):
+        pool, err = mat.rank_matches(
+            [self.ACOUSTIC, self.STUDIO], 200000, "Привычка",
+            "Три дня дождя", [], 15, True, album_name="Антология")
+
+        self.assertIsNone(err)
+        self.assertEqual([r["id"] for r in pool], ["studio", "acoustic"])
+
+    def test_the_acoustic_marker_in_the_track_name_counts_too(self):
+        pool, err = mat.rank_matches(
+            [self.STUDIO, self.ACOUSTIC], 240000, "Привычка (Acoustic)",
+            "Три дня дождя", [], 15, True)
+
+        self.assertIsNone(err)
+        self.assertEqual([r["id"] for r in pool], ["acoustic", "studio"])
+
+    def test_duration_decides_inside_one_class(self):
+        # Two acoustic uploads: the closer duration wins.
+        near = dict(self.ACOUSTIC, id="acoustic_near", duration=241)
+        far = dict(self.ACOUSTIC, id="acoustic_far", duration=300)
+        pool, err = mat.rank_matches(
+            [far, near], 240000, "Привычка", "Три дня дождя", [], 15, True,
+            album_name="Акустика")
+
+        self.assertIsNone(err)
+        self.assertEqual([r["id"] for r in pool], ["acoustic_near",
+                                                   "acoustic_far"])
+
+    def test_the_zone_ranks_acoustic_first_for_acoustic_albums(self):
+        entries = [
+            {"id": "studio", "title": "Три дня дождя — Привычка",
+             "duration": 200},
+            {"id": "acoustic",
+             "title": "Три дня дождя — Привычка (acoustic)",
+             "duration": 240},
+        ]
+
+        class _FakeYdl:
+            def __init__(self, opts):
+                pass
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+            def extract_info(self, url, download=False):
+                return {"entries": [dict(e) for e in entries]}
+
+        saved = yt_mod.yt_dlp.YoutubeDL
+        yt_mod.yt_dlp.YoutubeDL = _FakeYdl
+        yt_mod.clear_channel_cache()
+        try:
+            res = yt_mod.search_in_channels(
+                ["https://www.youtube.com/channel/UCp61iuJMfqfYTomVA50RlrQ"],
+                "Привычка", "Три дня дождя", album_name="Акустика")
+        finally:
+            yt_mod.yt_dlp.YoutubeDL = saved
+            yt_mod.clear_channel_cache()
+
+        self.assertEqual(res[0]["id"], "acoustic",
+                         "the zone must pair the version to the album")
+
+
 class GlobalMatcher(unittest.TestCase):
 
     def _rank(self, results, fallback=True):
