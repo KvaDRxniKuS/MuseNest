@@ -979,6 +979,50 @@ def _friendly_probe_error(e, cfg=None):
     return text
 
 
+_VIDEO_TITLE_CACHE = {}
+_VIDEO_TITLE_LOCK = threading.Lock()
+_VIDEO_TITLE_TTL = 6 * 3600        # a served title is good for 6 hours
+_VIDEO_TITLE_FAIL_TTL = 30 * 60    # a failed lookup retries in 30 minutes
+
+
+def fetch_video_title(video_id, cfg=None):
+    """The raw upload title of one YouTube video (no download), cached.
+
+    Used by the scan to detect files that were downloaded with obsolete
+    rules (a karaoke/live upload where the studio one belongs). ``None``
+    means "no network / gone" — such tracks stay untouched.
+    """
+    vid = str(video_id or "").strip()
+    if not vid:
+        return None
+    now = time.monotonic()
+    with _VIDEO_TITLE_LOCK:
+        hit = _VIDEO_TITLE_CACHE.get(vid)
+        if hit is not None:
+            title, at, ok = hit
+            if now - at < (_VIDEO_TITLE_TTL if ok else _VIDEO_TITLE_FAIL_TTL):
+                return title or None
+    url = "https://www.youtube.com/watch?v=" + vid
+    opts = _base_opts(cfg)
+    opts.update({"skip_download": True, "noplaylist": True,
+                 "quiet": True, "no_warnings": True, "extract_flat": True})
+    title = None
+    try:
+        with yt_dlp.YoutubeDL(opts) as ydl:
+            info = ydl.extract_info(url, download=False)
+        title = (info or {}).get("title") or None
+    except Exception as e:
+        _log.debug("Video title fetch failed for %s: %s", vid, _clean_ansi(e))
+    with _VIDEO_TITLE_LOCK:
+        _VIDEO_TITLE_CACHE[vid] = (title or "", now, title is not None)
+    return title
+
+
+def clear_video_title_cache():
+    with _VIDEO_TITLE_LOCK:
+        _VIDEO_TITLE_CACHE.clear()
+
+
 def downloader_check(cfg=None, test_url=_DOWNLOADER_TEST_URL, timeout=45, on_progress=None):
     """Perform a live self-test of the configured download path.
 

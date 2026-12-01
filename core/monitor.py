@@ -15,6 +15,7 @@ from . import status
 from . import downloader as dl_mod
 from . import tags as tags_mod
 from . import covers as covers_mod
+from . import qualifiers
 
 # Set global socket timeout so yt-dlp requests don't hang forever
 socket.setdefaulttimeout(35)
@@ -569,6 +570,75 @@ def _run_force_task(tm, cfg, worker_id, result=None):
     return res
 
 
+def _validate_downloaded(spot_artist, tracks, cfg):
+    """«Файлы, скачанные в обход настроек»: downloaded tracks whose stored
+    YouTube video is the wrong version (karaoke/минус live/other qualifier
+    mismatch) are re-downloaded properly.
+
+    Returns ``[(track, old_filepath)]`` pairs. Titles come from a cached
+    flat metadata fetch; files without a db row (user's own) and zvuk
+    downloads are never touched.
+    """
+    candidates = []
+    for t in tracks:
+        if _stopped():
+            break
+        row = db_mod.get_row_by_spotify_id(t.get("id"))
+        if not row or not tags_mod.is_youtube_id(row.get("youtube_id")):
+            continue
+        candidates.append((t, row))
+    if not candidates:
+        return []
+
+    bad = []
+
+    def _check(pair):
+        t, row = pair
+        if _stopped():
+            return None
+        title = yt_mod.fetch_video_title(row["youtube_id"], cfg)
+        if not title:
+            return None
+        info = qualifiers.analyze(title, t.get("name"), spot_artist,
+                                  t.get("album_name"))
+        expected = qualifiers.expected_families(
+            t.get("name"), t.get("album_name"), spot_artist)
+        if info["drop"] or qualifiers.penalty(info["families"], expected) > 0:
+            status.log.warning(
+                "Файл %s — %s скачан в обход текущих настроек (%s%s) — "
+                "заменю нормальным при скачивании",
+                spot_artist, t.get("name"), title[:60],
+                " · без вокала" if info["drop"] else "")
+            return (t, row.get("filepath"))
+        return None
+
+    workers = min(4, max(1, len(candidates)))
+    with ThreadPoolExecutor(max_workers=workers) as ex:
+        for res in ex.map(_check, candidates):
+            if res:
+                bad.append(res)
+    return bad
+
+
+def _stale_files_to_remove(replacements, spot_artist, cfg):
+    """Old files replaced by a proper download (the new file already at the
+    canonical path): only when the new one exists at a different location."""
+    out = []
+    for t, old_path in replacements:
+        try:
+            if not old_path or not os.path.exists(old_path):
+                continue
+            new_path = os.path.join(
+                _build_folder(cfg, spot_artist, t.get("album_name") or ""),
+                _sanitize(t.get("name") or "")) + ".mp3"
+            if os.path.abspath(old_path) != os.path.abspath(new_path) \
+                    and os.path.exists(new_path):
+                out.append(old_path)
+        except Exception:
+            continue
+    return out
+
+
 def scan_artist(src, artist_entry, cfg):
     if _stopped():
         return
@@ -775,23 +845,38 @@ def scan_artist(src, artist_entry, cfg):
                     disk_track_names.add(_sanitize(t_name).lower())
 
     new_tracks = []
+    replacements = []   # (track, old_filepath): wrong-version files to replace
     for t in tracks:
         if _stopped():
             break
         status.inc("processed")
-        
+
         # Check if downloaded in DB, or if the file exists ANYWHERE under this artist on disk
         norm_key = _sanitize(t["name"]).lower()
         if db_mod.is_downloaded(t["id"]) or (norm_key in disk_track_names):
             status.inc("skipped")
             continue
-            
+
         status.inc("found")
         new_tracks.append(t)
 
+    # «Загруженные в обход настроек»: a stored video of the wrong version
+    # (karaoke/минус, a live or sped-up recording where the studio one
+    # belongs) is replaced by a proper download during this scan.
+    if cfg.get("replace_wrong_versions", True) and not _stopped():
+        replacements = _validate_downloaded(spot_artist, tracks, cfg)
+        for t, _old in replacements:
+            new_tracks.append(t)
+
     if not new_tracks or _stopped():
-        status.log.info("Nothing new for %s", spot_artist)
-        return
+        if replacements:
+            status.log.info(
+                "Nothing new for %s, но %d файл(ов) нуждаются в замене — "
+                "скачиваю нормальные версии", spot_artist, len(replacements))
+        else:
+            status.log.info("Nothing new for %s", spot_artist)
+        if not replacements or _stopped():
+            return
 
     status.status["current_stage"] = f"Скачивание: {spot_artist} ({len(new_tracks)} шт.)"
     status.log.info("Downloading %d new tracks using %d thread(s)...",
@@ -844,6 +929,18 @@ def scan_artist(src, artist_entry, cfg):
     # Reset worker states
     for w in range(1, workers + 1):
         set_thread_state(w, "idle", "Ожидание")
+
+    # Replaced downloads have produced their canonical files: drop the old
+    # wrong-version files (only where a new file actually exists elsewhere).
+    stale = _stale_files_to_remove(replacements, spot_artist, cfg)
+    for old in stale:
+        try:
+            os.remove(old)
+            status.log.info("Старый файл заменён и удалён: %s",
+                            os.path.basename(old))
+        except OSError as e:
+            status.log.warning("Не удалось удалить заменённый файл %s: %s",
+                               old, e)
 
 
 def run_scan(cfg):

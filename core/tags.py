@@ -306,17 +306,27 @@ def _disk_rows(save_folder, seen):
 _YT_ID_RE = re.compile(r"^[A-Za-z0-9_-]{11}$")
 
 
-def _source_from_row(row):
+def is_youtube_id(yid):
+    """True for a genuine YouTube video id (not a zvuk/numeric one)."""
+    yid = str(yid or "").strip()
+    return bool(yid) and not yid.isdigit() \
+        and not yid.lower().startswith("zvuk-") and bool(_YT_ID_RE.match(yid))
+
+
+def source_from_row(row):
     """The YouTube page URL for a db row — only real YT ids count.
 
     Zvuk downloads store their own (numeric/zvuk-) id in youtube_id; a link
     to a nonexistent video would be worse than no link.
     """
     yid = str(row.get("youtube_id") or "").strip()
-    if yid and not yid.isdigit() and not yid.lower().startswith("zvuk-") \
-            and _YT_ID_RE.match(yid):
+    if is_youtube_id(yid):
         return "https://www.youtube.com/watch?v=" + yid
     return None
+
+
+# Compatibility with earlier private callers.
+_source_from_row = source_from_row
 
 
 def _tag_with_cover(path, artist, title, album, cfg, stats, source_url=None):
