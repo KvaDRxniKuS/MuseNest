@@ -26,12 +26,27 @@ def init():
 
 
 def is_downloaded(spotify_track_id):
+    """A track counts as downloaded only while its file is really on disk.
+
+    «Удалил файлы — хочу перекачать заново»: a stale row (the file deleted
+    by hand, a moved drive, a changed save_folder) must not block the track
+    forever. Only the newest row for the id is trusted — the same one
+    get_row_by_spotify_id and the replacement UPDATE flow use."""
     conn = sqlite3.connect(DB_PATH)
     c = conn.cursor()
-    c.execute("SELECT 1 FROM tracks WHERE spotify_track_id=?", (spotify_track_id,))
-    r = c.fetchone()
+    c.execute(
+        "SELECT filepath FROM tracks WHERE spotify_track_id=? "
+        "ORDER BY id DESC LIMIT 1",
+        (str(spotify_track_id or ""),),
+    )
+    row = c.fetchone()
     conn.close()
-    return r is not None
+    if not row or not row[0]:
+        return False
+    try:
+        return os.path.exists(row[0])
+    except OSError:
+        return False
 
 
 def get_row_by_spotify_id(spotify_track_id):

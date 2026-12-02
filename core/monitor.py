@@ -596,6 +596,12 @@ def _validate_downloaded(spot_artist, tracks, cfg):
         t, row = pair
         if _stopped():
             return None
+        # A missing file has nothing to validate: the normal scan path
+        # re-downloads it (is_downloaded no longer trusts stale rows) —
+        # queueing it here too would race two downloads into one path.
+        fp = row.get("filepath")
+        if not fp or not os.path.exists(fp):
+            return None
         title = yt_mod.fetch_video_title(row["youtube_id"], cfg)
         if not title:
             return None
@@ -603,12 +609,30 @@ def _validate_downloaded(spot_artist, tracks, cfg):
                                   t.get("album_name"))
         expected = qualifiers.expected_families(
             t.get("name"), t.get("album_name"), spot_artist)
-        if info["drop"] or qualifiers.penalty(info["families"], expected) > 0:
+        bad_version = info["drop"] \
+            or qualifiers.penalty(info["families"], expected) > 0
+        wrong_song = False
+        if not bad_version:
+            # A song by a completely different artist (the «Masked Wolf
+            # вместо Bad Wolves» case): the title shares NOTHING with the
+            # track name or the artist — replace it as well.
+            try:
+                wrong_song = mat_mod._overlap_tier(
+                    title,
+                    mat_mod._clean(t.get("name") or ""),
+                    mat_mod._word_tokens(t.get("name") or ""),
+                    mat_mod._clean(spot_artist),
+                    mat_mod._word_tokens(spot_artist),
+                ) >= 3
+            except Exception:
+                wrong_song = False
+        if bad_version or wrong_song:
             status.log.warning(
-                "Файл %s — %s скачан в обход текущих настроек (%s%s) — "
+                "Файл %s — %s скачан в обход текущих настроек (%s%s%s) — "
                 "заменю нормальным при скачивании",
                 spot_artist, t.get("name"), title[:60],
-                " · без вокала" if info["drop"] else "")
+                " · без вокала" if info["drop"] else "",
+                " · чужая песня" if wrong_song else "")
             return (t, row.get("filepath"))
         return None
 
@@ -844,6 +868,26 @@ def scan_artist(src, artist_entry, cfg):
                         t_name = t_name[len(sanitized_art) + 3:]
                     disk_track_names.add(_sanitize(t_name).lower())
 
+    # Any OTHER folder named after the artist anywhere in the library (a
+    # manual reorganization, an old genre root): its files also count as
+    # present — otherwise the scan would duplicate them.
+    try:
+        known = {os.path.abspath(artist_dir), os.path.abspath(target_artist_dir)}
+        for extra in lib_mod._map_artist_dirs(
+                cfg.get("save_folder", "downloads")).get(
+                    sanitized_art.lower(), []):
+            if os.path.abspath(extra) in known or not os.path.isdir(extra):
+                continue
+            for root, dirs, files in os.walk(extra):
+                for f in files:
+                    if f.lower().endswith(".mp3"):
+                        t_name = f[:-4]
+                        if t_name.lower().startswith(sanitized_art.lower() + " - "):
+                            t_name = t_name[len(sanitized_art) + 3:]
+                        disk_track_names.add(_sanitize(t_name).lower())
+    except Exception:
+        pass
+
     new_tracks = []
     replacements = []   # (track, old_filepath): wrong-version files to replace
     for t in tracks:
@@ -865,7 +909,10 @@ def scan_artist(src, artist_entry, cfg):
     # belongs) is replaced by a proper download during this scan.
     if cfg.get("replace_wrong_versions", True) and not _stopped():
         replacements = _validate_downloaded(spot_artist, tracks, cfg)
+        queued = {t.get("id") for t in new_tracks}
         for t, _old in replacements:
+            if t.get("id") in queued:
+                continue   # already re-downloaded this scan — never twice
             new_tracks.append(t)
 
     if not new_tracks or _stopped():

@@ -167,21 +167,27 @@ class ValidateDownloaded(unittest.TestCase):
 
     def test_a_karaoke_file_is_queued_for_replacement(self):
         ValidateDownloaded._titles = {"karaoke0001": TRACK_KARAOKE}
+        old = os.path.join(self.dir, "old.mp3")
+        with open(old, "wb") as f:
+            f.write(b"mp3")
         db_mod.add_track("Три дня дождя", "Привычка", "sp-Привычка",
-                         "karaoke0001", "/old.mp3", 180000)
+                         "karaoke0001", old, 180000)
 
         out = mon._validate_downloaded(
             "Три дня дождя", [self._track("Привычка", "Альбом")],
             {"save_folder": self.dir})
 
         self.assertEqual(len(out), 1)
-        self.assertEqual(out[0][1], "/old.mp3",
+        self.assertEqual(out[0][1], old,
                          "the old file path travels with the replacement")
 
     def test_a_live_file_replaces_only_when_the_track_is_studio(self):
         ValidateDownloaded._titles = {"live0000001": TRACK_LIVE}
+        old = os.path.join(self.dir, "old.mp3")
+        with open(old, "wb") as f:
+            f.write(b"mp3")
         db_mod.add_track("Три дня дождя", "Привычка", "sp-Привычка",
-                         "live0000001", "/old.mp3", 180000)
+                         "live0000001", old, 180000)
 
         out = mon._validate_downloaded(
             "Три дня дождя", [self._track("Привычка", "Альбом")],
