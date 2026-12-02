@@ -1564,6 +1564,8 @@ async function changeArtistGenrePath(artName, newPath) {
     return name.toLowerCase() === artName.toLowerCase();
   });
   if (idx !== -1) {
+    const oldGenre = (typeof allArtists[idx] === "object"
+      ? allArtists[idx].genre_path : "") || "";
     if (typeof allArtists[idx] === "string") {
       allArtists[idx] = {
         name: allArtists[idx],
@@ -1577,7 +1579,7 @@ async function changeArtistGenrePath(artName, newPath) {
     } else {
       allArtists[idx].genre_path = newPath.trim();
     }
-    
+
     // Mark as loading locally for visual feedback
     if (libraryData.artists) {
       const artNode = libraryData.artists.find(a => a.name.toLowerCase() === artName.toLowerCase());
@@ -1587,11 +1589,28 @@ async function changeArtistGenrePath(artName, newPath) {
         renderLibraryTree(document.getElementById("artistSearch").value);
       }
     }
-    
+
     showLibStatus(currentLang.startsWith("RU") ? `⏳ Перемещение файлов для ${artName}...` : `⏳ Migrating files for ${artName}...`);
+    // Physically relocate the artist's folder BEFORE saving the new config —
+    // otherwise the UI category and the disk layout drift apart.
+    let movedInfo = null;
+    try {
+      const res = await fetch("/api/artist/move", {
+        method: "POST",
+        headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({name: artName, old_genre: oldGenre,
+                              new_genre: newPath.trim()}),
+      });
+      movedInfo = await res.json().catch(() => null);
+    } catch (e) { /* the re-check below still reconciles the tree */ }
     await saveSettings();
     // Only re-check files on disk (move them into the new folder) — no network call.
     await submitFilesCheckJob();
+    if (movedInfo && movedInfo.ok && movedInfo.moved > 0) {
+      showLibStatus(currentLang.startsWith("RU")
+        ? `📦 Перенесено файлов: ${movedInfo.moved}`
+        : `📦 Files moved: ${movedInfo.moved}`);
+    }
   }
 }
 

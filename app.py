@@ -98,6 +98,27 @@ def post_settings():
     return jsonify(c)
 
 
+@app.route("/api/artist/move", methods=["POST"])
+def artist_move():
+    """Physically relocate the artist's folder when the UI category changes
+    (drag&drop or the genre dropdown)."""
+    data = request.get_json(force=True, silent=True) or {}
+    name = (data.get("name") or "").strip()
+    if not name:
+        return jsonify({"ok": False, "message": "No artist name"}), 400
+    c = cfg_mod.load_config()
+    try:
+        res = lib_mod.move_artist_files(
+            c, name,
+            old_genre=data.get("old_genre") or "",
+            new_genre=data.get("new_genre") or "",
+        )
+        return jsonify({"ok": True, **res})
+    except Exception as e:
+        log.exception("Artist move failed")
+        return jsonify({"ok": False, "message": str(e)}), 500
+
+
 @app.route("/api/pick_folder", methods=["POST"])
 def pick_folder():
     try:
