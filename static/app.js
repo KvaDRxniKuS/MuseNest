@@ -907,8 +907,24 @@ async function moveFolderCategory(oldPath, targetParentPath) {
       config.folders = [...new Set(config.folders)];
     }
     
+    // Physically relocate the folder on disk BEFORE saving the new config —
+    // otherwise the UI categories and the disk layout drift apart and the
+    // next scan re-downloads everything into the new place (duplicates).
+    try {
+      const res = await fetch("/api/folder/move", {
+        method: "POST",
+        headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({old_path: oldPath, new_path: newPath}),
+      });
+      const info = await res.json().catch(() => null);
+      if (info && info.ok && info.moved > 0) {
+        showLibStatus(currentLang.startsWith("RU")
+          ? `📦 Перенесено файлов: ${info.moved}`
+          : `📦 Files moved: ${info.moved}`);
+      }
+    } catch (e) { /* the files-check below reconciles the rest */ }
     await saveSettings();
-    // Move files on disk into the new nested folder — no network re-fetch needed.
+    // Move any remaining files on disk into the new nested folder.
     await submitFilesCheckJob();
   }
 }
@@ -1606,7 +1622,11 @@ async function changeArtistGenrePath(artName, newPath) {
     await saveSettings();
     // Only re-check files on disk (move them into the new folder) — no network call.
     await submitFilesCheckJob();
-    if (movedInfo && movedInfo.ok && movedInfo.moved > 0) {
+    if (movedInfo && movedInfo.ok === false) {
+      showLibStatus(currentLang.startsWith("RU")
+        ? `⚠️ Папку перенести не удалось — файлы поправит фоновая проверка`
+        : `⚠️ Folder move failed — the background check will reconcile`);
+    } else if (movedInfo && movedInfo.ok && movedInfo.moved > 0) {
       showLibStatus(currentLang.startsWith("RU")
         ? `📦 Перенесено файлов: ${movedInfo.moved}`
         : `📦 Files moved: ${movedInfo.moved}`);

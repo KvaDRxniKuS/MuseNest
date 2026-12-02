@@ -132,106 +132,136 @@ def update_track_status(artist_name, album_name, track_id, downloaded=None, no_m
 
 
 @_serialized
-def move_artist_files(cfg, artist_name, old_genre=None, new_genre=None):
-    """Physically move an artist's folder when their category changes.
+def _artist_root(save_folder, sanitized, genre):
+    parts = [save_folder] + [p.strip() for p in (genre or "").split("/")
+                             if p.strip()] + [sanitized]
+    return os.path.abspath(os.path.join(*parts))
 
-    The UI category (config genre_path) used to drift from the disk: files
-    stayed where they were downloaded while the card moved on. This moves
-    EVERY artist folder found under the save folder (any genre level) into
-    the canonical location for the new genre, preserves the album layout,
-    updates tracks.db paths, and cleans up emptied directories. Idempotent:
-    nothing to move -> {"moved": 0}.
-    """
+
+def _map_artist_dirs(save_folder):
+    """One walk over the library: artist folder name (lowercase) -> paths.
+
+    Only up to 3 levels below the save folder are considered — that matches
+    how genre trees are laid out and keeps the walk cheap."""
+    out = {}
+    sf = os.path.abspath(save_folder)
+    for root, dirs, _files in os.walk(sf):
+        if root == sf:
+            continue
+        depth = os.path.relpath(root, sf).count(os.sep)
+        if depth > 3:
+            dirs[:] = []
+            continue
+        out.setdefault(os.path.basename(root).lower(),
+                       []).append(os.path.abspath(root))
+    return out
+
+
+def _merge_tree(src_dir, dst_dir):
+    """Move every file from src_dir into dst_dir, preserving the layout.
+
+    A file that already exists at the destination is a duplicate (e.g. the
+    track was re-downloaded into the new category before the old copy was
+    moved): the NEWER file wins, the outdated one is dropped."""
+    import shutil
+    moved = 0
+    for root, dirs, files in os.walk(src_dir):
+        rel = os.path.relpath(root, src_dir)
+        tgt = os.path.join(dst_dir, rel) if rel != "." else dst_dir
+        for f in files:
+            if f.startswith("."):
+                continue
+            os.makedirs(tgt, exist_ok=True)
+            s = os.path.join(root, f)
+            d = os.path.join(tgt, f)
+            try:
+                if os.path.exists(d):
+                    if os.path.getmtime(s) > os.path.getmtime(d):
+                        os.replace(s, d)
+                        moved += 1
+                    else:
+                        os.remove(s)
+                else:
+                    shutil.move(s, d)
+                    moved += 1
+            except OSError:
+                pass
+    return moved
+
+
+def _prune_tree_upward(src_dir, save_folder):
+    """Remove the emptied source tree bottom-up (empty album dirs first),
+    then the artist/genre dirs and any empty parents up to save_folder."""
+    for root, dirs, _files in os.walk(src_dir, topdown=False):
+        try:
+            if not os.listdir(root):
+                os.rmdir(root)
+        except OSError:
+            pass
+    d = src_dir
+    while d != os.path.abspath(save_folder):
+        try:
+            if os.path.exists(d) and os.listdir(d):
+                break
+            if os.path.exists(d):
+                os.rmdir(d)
+            d = os.path.dirname(d)   # already gone -> keep climbing
+        except OSError:
+            break
+
+
+def _relocate_artist(cfg, artist_name, new_genre, dir_map=None,
+                     old_genre=None):
+    """Move every folder named after ``artist_name`` into the canonical
+    location for ``new_genre``: preserve the album layout, merge duplicates
+    (newer file wins), rewrite tracks.db paths, prune emptied directories.
+
+    Sources are located by walking the save folder — the move works even
+    when ``old_genre`` in the config does not match the disk. Idempotent:
+    the folder already in place -> nothing happens."""
     import shutil
     import sqlite3
     from . import db as db_mod
 
+    zeros = {"moved": 0, "db_updated": 0, "dirs_removed": 0}
     save_folder = cfg.get("save_folder", "downloads")
     if not os.path.isdir(save_folder):
-        return {"moved": 0, "db_updated": 0, "dirs_removed": 0}
+        return zeros
     sanitized = sanitize_name(artist_name)
     if not sanitized:
-        return {"moved": 0, "db_updated": 0, "dirs_removed": 0}
+        return zeros
 
-    def _root(genre):
-        parts = [save_folder] + [p.strip() for p in (genre or "").split("/")
-                                 if p.strip()] + [sanitized]
-        return os.path.abspath(os.path.join(*parts))
+    new_root = _artist_root(save_folder, sanitized, new_genre)
 
-    new_root = _root(new_genre)
-    old_roots = {_root(old_genre)}
-    if (new_genre or "").strip():
-        # Rows stored under the "bare" artist root also belong to the past;
-        # but when moving TO the root the bare root IS the destination.
-        old_roots.add(_root(""))
-    if new_root in old_roots:
-        return {"moved": 0, "db_updated": 0, "dirs_removed": 0}
+    # Folders that legitimately belong to SOME config artist are never
+    # sources: same-named artists in different genres must not steal each
+    # other's files.
+    taken = set()
+    for a in cfg.get("artists", []):
+        if isinstance(a, dict) and a.get("name"):
+            taken.add(_artist_root(save_folder, sanitize_name(str(a["name"])),
+                                   a.get("genre_path") or ""))
 
-    # Locate the artist's current folder(s): any directory named after the
-    # artist, at any genre level, that is NOT the target.
-    sources = []
-    for root, dirs, _files in os.walk(save_folder):
-        if root == save_folder:
-            continue
-        depth = os.path.relpath(root, save_folder).count(os.sep)
-        if depth > 3:
-            dirs[:] = []
-            continue
-        if os.path.basename(root).lower() == sanitized.lower() \
-                and os.path.abspath(root) != new_root:
-            sources.append(os.path.abspath(root))
-            dirs[:] = []   # do not descend into the artist dir
+    if dir_map is None:
+        dir_map = _map_artist_dirs(save_folder)
+    sources = [p for p in dir_map.get(sanitized.lower(), [])
+               if p != new_root and p not in taken and os.path.isdir(p)]
     if not sources:
-        return {"moved": 0, "db_updated": 0, "dirs_removed": 0}
+        return zeros
 
     moved = 0
     for src in sources:
-        for root, dirs, files in os.walk(src):
-            rel = os.path.relpath(root, src)
-            dst_dir = os.path.join(new_root, rel) if rel != "." else new_root
-            for f in files:
-                if f.startswith("."):
-                    continue
-                os.makedirs(dst_dir, exist_ok=True)
-                src_file = os.path.join(root, f)
-                dst_file = os.path.join(dst_dir, f)
-                if os.path.exists(dst_file):
-                    # Keep the newer file; drop the outdated duplicate.
-                    try:
-                        if os.path.getmtime(src_file) > os.path.getmtime(dst_file):
-                            os.replace(src_file, dst_file)
-                            moved += 1
-                        else:
-                            os.remove(src_file)
-                    except OSError:
-                        pass
-                else:
-                    try:
-                        shutil.move(src_file, dst_file)
-                        moved += 1
-                    except OSError:
-                        pass
-        # Remove the emptied source tree bottom-up (empty album dirs first),
-        # then the artist dir and any empty genre-level parents.
-        for root, dirs, _files in os.walk(src, topdown=False):
-            try:
-                if not os.listdir(root):
-                    os.rmdir(root)
-            except OSError:
-                pass
-        d = src
-        while d != os.path.abspath(save_folder):
-            try:
-                if os.path.exists(d) and os.listdir(d):
-                    break
-                if os.path.exists(d):
-                    os.rmdir(d)
-                d = os.path.dirname(d)   # already gone -> keep climbing
-            except OSError:
-                break
+        moved += _merge_tree(src, new_root)
+        _prune_tree_upward(src, save_folder)
 
-    # tracks.db: rewrite stored paths that pointed into the old folders
+    # tracks.db: rewrite stored paths that pointed into the moved folders.
     db_updated = 0
+    old_roots = set()
+    if (old_genre or "").strip() and (new_genre or "").strip():
+        old_roots.add(_artist_root(save_folder, sanitized, old_genre))
+    if (new_genre or "").strip():
+        old_roots.add(_artist_root(save_folder, sanitized, ""))
+    old_roots.discard(new_root)
     try:
         conn = sqlite3.connect(db_mod.DB_PATH)
         c = conn.cursor()
@@ -239,14 +269,27 @@ def move_artist_files(cfg, artist_name, old_genre=None, new_genre=None):
         for rid, fpath in c.fetchall():
             try:
                 p_abs = os.path.abspath(fpath)
-                for old_r in list(old_roots) + sources:
-                    if p_abs.startswith(old_r + os.sep) or p_abs == old_r:
-                        new_path = os.path.join(
-                            new_root, os.path.relpath(p_abs, old_r))
-                        c.execute("UPDATE tracks SET filepath=? WHERE id=?",
-                                  (new_path, rid))
-                        db_updated += 1
+                hit = None
+                for src in sources:
+                    if p_abs.startswith(src + os.sep) or p_abs == src:
+                        hit = os.path.join(new_root,
+                                           os.path.relpath(p_abs, src))
                         break
+                if hit is None and old_roots:
+                    # Self-heal stale rows: the file is gone from the stored
+                    # (old) path but exists at the new canonical location.
+                    for old_r in old_roots:
+                        if ((p_abs.startswith(old_r + os.sep) or p_abs == old_r)
+                                and not os.path.exists(p_abs)):
+                            cand = os.path.join(
+                                new_root, os.path.relpath(p_abs, old_r))
+                            if os.path.exists(cand):
+                                hit = cand
+                            break
+                if hit is not None:
+                    c.execute("UPDATE tracks SET filepath=? WHERE id=?",
+                              (hit, rid))
+                    db_updated += 1
             except Exception:
                 continue
         conn.commit()
@@ -256,7 +299,120 @@ def move_artist_files(cfg, artist_name, old_genre=None, new_genre=None):
 
     status.log.info("Перенос папки артиста «%s»: файлов %d, записей БД %d",
                     artist_name, moved, db_updated)
-    return {"moved": moved, "db_updated": db_updated, "dirs_removed": len(sources)}
+    return {"moved": moved, "db_updated": db_updated,
+            "dirs_removed": len(sources)}
+
+
+def move_artist_files(cfg, artist_name, old_genre=None, new_genre=None):
+    """Physically move an artist's folder when their category changes.
+
+    The UI category (config genre_path) used to drift from the disk: files
+    stayed where they were downloaded while the card moved on, and the next
+    scan re-downloaded everything into the new folder leaving duplicates in
+    both places. This moves EVERY artist folder found under the save folder
+    (any genre level) into the canonical location for the new genre."""
+    return _relocate_artist(cfg, artist_name, new_genre, old_genre=old_genre)
+
+
+def reconcile_artists_files(cfg):
+    """Bring EVERY config artist's folder in line with their genre_path.
+
+    Runs as part of the files-check job: even if a category change missed the
+    physical move (an old UI page in the browser, a folder-level drag), the
+    next check relocates the folders, merges re-downloaded duplicates (the
+    newer file wins) and prunes the emptied directories."""
+    zeros = {"moved": 0, "db_updated": 0, "dirs_removed": 0}
+    save_folder = cfg.get("save_folder", "downloads")
+    if not os.path.isdir(save_folder):
+        return zeros
+    dir_map = _map_artist_dirs(save_folder)
+    if not dir_map:
+        return zeros
+    total = dict(zeros)
+    seen = set()
+    for a in cfg.get("artists", []):
+        if not (isinstance(a, dict) and a.get("name")):
+            continue
+        name = str(a["name"]).strip()
+        key = name.lower()
+        if not name or key in seen:
+            continue
+        seen.add(key)
+        res = _relocate_artist(cfg, name, a.get("genre_path") or "",
+                               dir_map=dir_map)
+        for k in total:
+            total[k] += res.get(k, 0)
+    return total
+
+
+def move_genre_folder(cfg, old_path, new_path):
+    """Physically relocate a whole category folder (folder drag&drop).
+
+    Moves ``save_folder/<old_path>`` to ``save_folder/<new_path>`` preserving
+    the inner artist/album layout, rewrites tracks.db paths, merges into an
+    existing target (the newer file wins) and prunes emptied parents."""
+    import shutil
+    import sqlite3
+    from . import db as db_mod
+
+    zeros = {"moved": 0, "db_updated": 0, "dirs_removed": 0}
+    save_folder = os.path.abspath(cfg.get("save_folder", "downloads"))
+    if not os.path.isdir(save_folder):
+        return zeros
+
+    def _parts(p):
+        return [s.strip() for s in str(p or "").replace("\\", "/").split("/")
+                if s.strip()]
+
+    src_parts, dst_parts = _parts(old_path), _parts(new_path)
+    if not src_parts or not dst_parts or src_parts == dst_parts:
+        return zeros
+    src_dir = os.path.abspath(os.path.join(save_folder, *src_parts))
+    dst_dir = os.path.abspath(os.path.join(save_folder, *dst_parts))
+    inside = (os.path.commonpath([save_folder, src_dir]) == save_folder
+              and os.path.commonpath([save_folder, dst_dir]) == save_folder)
+    if (not inside or src_dir == save_folder or dst_dir == save_folder
+            or src_dir == dst_dir or not os.path.isdir(src_dir)):
+        return zeros
+
+    moved = 0
+    if not os.path.exists(dst_dir):
+        os.makedirs(os.path.dirname(dst_dir), exist_ok=True)
+        try:
+            shutil.move(src_dir, dst_dir)
+            for _r, _d, fs in os.walk(dst_dir):
+                moved += len([f for f in fs if not f.startswith(".")])
+        except OSError:
+            return zeros
+    else:
+        moved = _merge_tree(src_dir, dst_dir)
+    _prune_tree_upward(src_dir, save_folder)
+
+    # tracks.db: rewrite stored paths that pointed into the moved folder.
+    db_updated = 0
+    try:
+        conn = sqlite3.connect(db_mod.DB_PATH)
+        c = conn.cursor()
+        c.execute("SELECT id, filepath FROM tracks WHERE filepath IS NOT NULL")
+        for rid, fpath in c.fetchall():
+            try:
+                p_abs = os.path.abspath(fpath)
+                if p_abs.startswith(src_dir + os.sep) or p_abs == src_dir:
+                    c.execute("UPDATE tracks SET filepath=? WHERE id=?",
+                              (os.path.join(dst_dir,
+                                            os.path.relpath(p_abs, src_dir)),
+                               rid))
+                    db_updated += 1
+            except Exception:
+                continue
+        conn.commit()
+        conn.close()
+    except Exception as e:
+        status.log.warning("Не удалось обновить пути в базе: %s", e)
+
+    status.log.info("Перенос папки категории «%s» → «%s»: файлов %d, "
+                    "записей БД %d", old_path, new_path, moved, db_updated)
+    return {"moved": moved, "db_updated": db_updated, "dirs_removed": 1}
 
 
 def check_library_files(cfg, lib=None):

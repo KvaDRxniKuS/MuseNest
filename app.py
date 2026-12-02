@@ -119,6 +119,23 @@ def artist_move():
         return jsonify({"ok": False, "message": str(e)}), 500
 
 
+@app.route("/api/folder/move", methods=["POST"])
+def folder_move():
+    """Physically relocate a whole category folder (folder drag&drop)."""
+    data = request.get_json(force=True, silent=True) or {}
+    old_path = (data.get("old_path") or "").strip()
+    new_path = (data.get("new_path") or "").strip()
+    if not old_path or not new_path:
+        return jsonify({"ok": False, "message": "No folder path"}), 400
+    c = cfg_mod.load_config()
+    try:
+        res = lib_mod.move_genre_folder(c, old_path, new_path)
+        return jsonify({"ok": True, **res})
+    except Exception as e:
+        log.exception("Folder move failed")
+        return jsonify({"ok": False, "message": str(e)}), 500
+
+
 @app.route("/api/pick_folder", methods=["POST"])
 def pick_folder():
     try:
@@ -446,6 +463,12 @@ def _background_files_check():
     """Zero-arg callable that re-checks files on disk and auto-sorts folders."""
     def _run():
         c = cfg_mod.load_config()
+        # First: bring every artist's physical folder in line with the config
+        # (self-heal missed category moves, merge re-download duplicates).
+        try:
+            lib_mod.reconcile_artists_files(c)
+        except Exception:
+            status.log.exception("Artist folder reconciliation failed")
         lib_mod.check_library_files(c)
     return _run
 
