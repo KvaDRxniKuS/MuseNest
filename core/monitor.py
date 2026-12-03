@@ -800,6 +800,10 @@ def scan_artist(src, artist_entry, cfg):
         alb_id = al["id"]
         if alb_id in album_tracks_map:
             alb_name, tracks_data = album_tracks_map[alb_id]
+            # Zvuk (и не только) иногда отдаёт в одном альбоме несколько
+            # копий трека с одним и тем же названием и разными id — без
+            # фильтра они качаются несколько раз в один и тот же файл.
+            album_names_seen = set()
             for t in tracks_data:
                 if _stopped():
                     break
@@ -807,14 +811,22 @@ def scan_artist(src, artist_entry, cfg):
                 if tid in seen:
                     continue
                 seen.add(tid)
-                
+                name_key = _sanitize(t.get("name") or "").lower()
+                if name_key and name_key in album_names_seen:
+                    status.log.info(
+                        "Дубликат в альбоме «%s» пропущен: %s (id %s)",
+                        alb_name, t.get("name"), tid)
+                    continue
+                if name_key:
+                    album_names_seen.add(name_key)
+
                 t["album_name"] = alb_name
-                
+
                 # Skip if this track/album/artist is ignored
                 if lib_mod.is_track_ignored(spot_artist, alb_name, tid, lib_data):
                     status.log.info("Skipping ignored track: %s - %s - %s", spot_artist, alb_name, t["name"])
                     continue
-                
+
                 tracks.append(t)
 
     if _stopped():
