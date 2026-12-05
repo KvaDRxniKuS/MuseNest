@@ -1023,6 +1023,58 @@ def clear_video_title_cache():
         _VIDEO_TITLE_CACHE.clear()
 
 
+_VIDEO_CHANNEL_CACHE = {}
+_VIDEO_CHANNEL_LOCK = threading.Lock()
+_VIDEO_CHANNEL_TTL = 6 * 3600
+_VIDEO_CHANNEL_FAIL_TTL = 30 * 60
+
+
+def fetch_video_channel(video_id, cfg=None):
+    """The canonical channel URL of one video (flat extract, cached).
+
+    Used when the user adds an artist with a YouTube LINK: a channel link
+    is normalized client-side, but a VIDEO link must be resolved to its
+    channel before it can serve as the search zone. ``None`` = no network
+    / channel undetectable."""
+    vid = str(video_id or "").strip()
+    if not vid:
+        return None
+    now = time.monotonic()
+    with _VIDEO_CHANNEL_LOCK:
+        hit = _VIDEO_CHANNEL_CACHE.get(vid)
+        if hit is not None:
+            channel, at, ok = hit
+            if now - at < (_VIDEO_CHANNEL_TTL if ok
+                           else _VIDEO_CHANNEL_FAIL_TTL):
+                return channel or None
+    url = "https://www.youtube.com/watch?v=" + vid
+    opts = _base_opts(cfg)
+    opts.update({"skip_download": True, "noplaylist": True,
+                 "quiet": True, "no_warnings": True, "extract_flat": True})
+    channel = None
+    try:
+        with yt_dlp.YoutubeDL(opts) as ydl:
+            info = ydl.extract_info(url, download=False)
+        cid = (info or {}).get("channel_id")
+        if cid:
+            channel = "https://www.youtube.com/channel/" + str(cid)
+        else:
+            up = (info or {}).get("uploader_url")
+            if up:
+                channel = normalize_channel_input(up) or up
+    except Exception as e:
+        _log.debug("Video channel fetch failed for %s: %s", vid,
+                   _clean_ansi(e))
+    with _VIDEO_CHANNEL_LOCK:
+        _VIDEO_CHANNEL_CACHE[vid] = (channel or "", now, channel is not None)
+    return channel
+
+
+def clear_video_channel_cache():
+    with _VIDEO_CHANNEL_LOCK:
+        _VIDEO_CHANNEL_CACHE.clear()
+
+
 def downloader_check(cfg=None, test_url=_DOWNLOADER_TEST_URL, timeout=45, on_progress=None):
     """Perform a live self-test of the configured download path.
 

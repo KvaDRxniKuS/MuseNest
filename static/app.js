@@ -1809,6 +1809,9 @@ function onArtistInput() {
 async function selectArtist(item) {
   document.getElementById("artistSuggest").style.display = "none";
   document.getElementById("artistInput").value = "";
+  const _linkRaw = (document.getElementById("ytLinkInput") || {}).value || "";
+  const yt = _linkRaw.trim() ? await _takeYtLinkForAdd()
+                             : {channels: null, warn: null};
   if (allArtists.some(a => (a.id && a.id === item.id) || a.name.toLowerCase() === item.name.toLowerCase())) {
     showLibStatus(currentLang.startsWith("RU")
       ? `ℹ️ «${item.name}» уже есть в списке — если карточка пуста, нажмите «Обновить»`
@@ -1831,9 +1834,10 @@ async function selectArtist(item) {
       deezer_id: dbid,
       yandex_id: item.yandex_id || (String(item.id || "").startsWith("ya-") ? item.id : null),
       zvuk_id: zvid,
-      genre_path: getTargetFolder()
+      genre_path: getTargetFolder(),
+      ...(yt.channels ? {youtube_channels: yt.channels} : {})
     });
-    
+
     // Add placeholder immediately for instant visual feedback
     if (!libraryData.artists) libraryData.artists = [];
     if (!libraryData.artists.some(a => a.name.toLowerCase() === artName.toLowerCase())) {
@@ -1912,12 +1916,42 @@ function renderTargetFolder() {
 }
 
 
+/* The optional YouTube link next to the artist input: any link (channel or
+ * video) is resolved to the CHANNEL URL by the backend and lands in the
+ * artist's youtube_channels — the search zone is set at add-time. */
+async function _takeYtLinkForAdd() {
+  const linkEl = document.getElementById("ytLinkInput");
+  const raw = linkEl ? linkEl.value.trim() : "";
+  if (!raw) return {channels: null, warn: null};
+  try {
+    const res = await fetch("/api/youtube/channel_from_video", {
+      method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({url: raw}),
+    });
+    const data = await res.json().catch(() => null);
+    if (data && data.ok && data.channel) {
+      if (linkEl) linkEl.value = "";
+      return {channels: [data.channel], warn: null};
+    }
+    return {channels: null,
+            warn: (data && data.message) || "ссылка не распознана"};
+  } catch (e) {
+    return {channels: null, warn: "ссылка не распознана (сеть)"};
+  }
+}
+
 async function addArtist() {
   const input = document.getElementById("artistInput");
   const val = input.value.trim();
   if (!val) return;
   document.getElementById("artistSuggest").style.display = "none";
   input.value = "";
+  // Await the link resolution ONLY when a link was typed: with an empty
+  // field the pushes below must stay synchronous (before the first await).
+  const _linkRaw = (document.getElementById("ytLinkInput") || {}).value || "";
+  const yt = _linkRaw.trim() ? await _takeYtLinkForAdd()
+                             : {channels: null, warn: null};
   if (allArtists.some(a => (typeof a === "object" ? a.name : a).toLowerCase() === val.toLowerCase())) {
     showLibStatus(currentLang.startsWith("RU")
       ? `ℹ️ «${val}» уже есть в списке — если карточка пуста, нажмите «Обновить»`
@@ -1933,7 +1967,8 @@ async function addArtist() {
       spotify_name: null,
       spotify_id: null,
       deezer_id: null,
-      genre_path: getTargetFolder()
+      genre_path: getTargetFolder(),
+      ...(yt.channels ? {youtube_channels: yt.channels} : {})
     });
     
     // Add placeholder immediately for instant visual feedback
@@ -1956,9 +1991,25 @@ async function addArtist() {
       renderLibraryTree(document.getElementById("artistSearch").value);
     }
     
+    let ytNote = "";
+    if (yt.channels) {
+      ytNote = currentLang.startsWith("RU")
+        ? `🔗 ${val}: зона поиска ограничена каналом`
+        : `🔗 ${val}: search zone set to the channel`;
+    } else if (yt.warn) {
+      ytNote = currentLang.startsWith("RU")
+        ? `⚠️ ${val}: ссылка не распознана (${yt.warn}) — поиск глобальный`
+        : `⚠️ ${val}: link unrecognized (${yt.warn}) — global search`;
+    }
     showLibStatus((currentLang.startsWith("RU") ? `⏳ Добавление ${val}: загрузка структуры альбомов и треков (фон)...` : `⏳ Adding ${val}: fetching album and track structure (background)...`));
     // Resolve only this artist (not the whole library) in the background.
     await updateLibraryMetadata(val);
+    // The resolve status has overwritten ours — show the link outcome now,
+    // while the background resolve continues.
+    if (ytNote) {
+      showLibStatus(ytNote);
+      setTimeout(hideLibStatus, 6000);
+    }
   }
 }
 

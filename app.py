@@ -252,6 +252,35 @@ def update_state():
         return jsonify({"ok": True, **_update_state})
 
 
+@app.route("/api/youtube/channel_from_video", methods=["POST"])
+def youtube_channel_from_video():
+    """Resolve ANY pasted YouTube link to the artist's CHANNEL URL.
+
+    Channel links are normalized in place; a video link (watch / youtu.be /
+    shorts) is resolved via one flat metadata fetch. The UI calls this while
+    adding an artist so the search zone (youtube_channels) can be set at
+    add-time."""
+    import re as _re
+    from core import youtube as yt_mod
+    data = request.get_json(force=True, silent=True) or {}
+    url = (data.get("url") or "").strip()
+    if not url:
+        return jsonify({"ok": False, "message": "No url"}), 400
+    ch = yt_mod.normalize_channel_input(url)
+    if ch:
+        return jsonify({"ok": True, "channel": ch})
+    m = _re.search(r"(?:v=|youtu\.be/|shorts/|embed/)([A-Za-z0-9_-]{11})", url)
+    if not m:
+        return jsonify({"ok": False,
+                        "message": "Не похоже на ссылку YouTube "
+                                   "(канал или видео)"}), 400
+    channel = yt_mod.fetch_video_channel(m.group(1), cfg_mod.load_config())
+    if not channel:
+        return jsonify({"ok": False,
+                        "message": "Не удалось определить канал видео"}), 502
+    return jsonify({"ok": True, "channel": channel})
+
+
 @app.route("/api/scan", methods=["POST"])
 def scan():
     c = cfg_mod.load_config()
