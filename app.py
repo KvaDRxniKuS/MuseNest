@@ -47,6 +47,15 @@ db.init()
 status.status["ffmpeg"] = shutil.which("ffmpeg") is not None
 jobs_mod.start()
 
+# The updater thread: periodic version checks (independent of monitoring)
+# with an automatic restart when a new release lands.
+try:
+    threading.Thread(target=_update_loop, daemon=True).start()
+except Exception as e:
+    log.error("Failed to start the update loop: %s", e)
+
+log.info("MuseNest v%s запущен", cfg_mod.APP_VERSION)
+
 
 def _scheduler():
     while True:
@@ -68,17 +77,33 @@ def _scheduler():
         try:
             c = cfg_mod.load_config()
             if c["monitor_enabled"] and c.get("artists") and c.get("spotify_client_id"):
-                # «Сперва обновление, потом скан»: the update check rides on
-                # the scan timer; when a new version is applied the process
-                # is replaced (state preserved) and the scan runs right
-                # after boot via the scan_on_boot flag.
-                try:
-                    updater_mod.check_and_apply(c)
-                except Exception as ue:
-                    log.error("Update check failed: %s", ue)
                 monitor.run_scan(c)
         except Exception as e:
             log.error("Scheduler error: %s", e)
+
+
+def _update_loop():
+    """Update checks are NOT tied to monitoring being enabled.
+
+    The check rides the same interval as the re-scan («сперва обновление,
+    потом скан») but runs in its own thread: monitoring off, a config
+    hiccup or an absent Spotify id must never block updates. The first
+    check comes ~1 minute after boot — a tray-hidden app picks up a new
+    release without waiting for the first scheduled scan. When a new
+    version is applied, the process is replaced (state preserved) and the
+    scan runs right after boot via the scan_on_boot flag."""
+    time.sleep(60)   # let the boot settle
+    while True:
+        try:
+            c = cfg_mod.load_config()
+            interval_min = max(1, int(c.get("monitor_interval_minutes", 60)))
+        except Exception:
+            interval_min = 60
+        try:
+            updater_mod.check_and_apply(c)
+        except Exception as e:
+            log.error("Update check failed: %s", e)
+        time.sleep(interval_min * 60)
 
 
 def _scan_on_boot():
@@ -104,7 +129,9 @@ except Exception as e:
 
 @app.route("/")
 def index():
-    return render_template("index.html")
+    # The version is baked into the HTML by the SERVER: a stale cached
+    # app.js can never hide which build is actually running.
+    return render_template("index.html", app_version=cfg_mod.APP_VERSION)
 
 
 @app.route("/api/settings", methods=["GET"])
