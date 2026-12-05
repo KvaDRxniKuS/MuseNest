@@ -1160,7 +1160,10 @@ function renderLibraryTree(filter = "") {
               <span>📁 ${esc(cat)}</span>
               <span style="font-size: 0.72rem; font-weight: normal; color: var(--text-muted);">(${matchedCategoryArtists.length})</span>
             </span>
-            ${matchedCategoryArtists.length === 0 ? `<button class="del-btn" onclick="event.stopPropagation(); removeEmptyFolder('${esc(cat)}')" style="background: none; border: none; color: rgba(255,255,255,0.4); cursor: pointer; padding: 2px 6px; font-size: 0.75rem; transition: color 0.15s;" onmouseover="this.style.color='#ff4a4a'" onmouseout="this.style.color='rgba(255,255,255,0.4)'">✕</button>` : ""}
+            <span style="display: flex; align-items: center; gap: 2px;">
+              <button class="del-btn" onclick="event.stopPropagation(); renameFolderCategory('${esc(cat)}')" style="background: none; border: none; color: rgba(255,255,255,0.4); cursor: pointer; padding: 2px 6px; font-size: 0.75rem; transition: color 0.15s;" onmouseover="this.style.color='#8b5cf6'" onmouseout="this.style.color='rgba(255,255,255,0.4)'" title="${currentLang.startsWith("RU") ? 'Переименовать папку (файлы и артисты переедут)' : 'Rename folder (files and artists move too)'}">✏️</button>
+              ${matchedCategoryArtists.length === 0 ? `<button class="del-btn" onclick="event.stopPropagation(); removeEmptyFolder('${esc(cat)}')" style="background: none; border: none; color: rgba(255,255,255,0.4); cursor: pointer; padding: 2px 6px; font-size: 0.75rem; transition: color 0.15s;" onmouseover="this.style.color='#ff4a4a'" onmouseout="this.style.color='rgba(255,255,255,0.4)'">✕</button>` : ""}
+            </span>
           </div>
           <div class="tree-node-children ${isCatExpanded ? 'expanded' : ''}" id="children_${catKey}" style="padding: 6px 0 0 10px; border-left: 1px dashed rgba(29, 185, 84, 0.15); margin-left: 15px; margin-top: 4px; display: ${isCatExpanded ? 'block' : 'none'};">
       `;
@@ -1975,6 +1978,75 @@ async function addEmptyFolder() {
       hideLibStatus();
     }
   }
+}
+
+async function renameFolderCategory(oldPath) {
+  /* Rename a category folder in place: the LEAF name changes, the parent
+   * stays. The physical folder moves first (move_genre_folder relocates
+   * the whole tree and rewrites tracks.db paths), then config.folders and
+   * the artists' genre_path are remapped — files and artists stay inside. */
+  const parts = oldPath.split("/");
+  const parent = parts.slice(0, -1).join("/");
+  const leaf = parts[parts.length - 1];
+  const promptMsg = currentLang.startsWith("RU")
+    ? `Новое имя папки (сейчас: «${leaf}»${parent ? `, внутри «${parent}»` : ""}). ` +
+      "Файлы, артисты и база переедут автоматически:"
+    : `New folder name (now: "${leaf}"${parent ? `, inside "${parent}"` : ""}). ` +
+      "Files, artists and the database move automatically:";
+  const raw = prompt(promptMsg, leaf);
+  if (!raw || !raw.trim()) return;
+  const newLeaf = raw.trim().replace(/\\/g, "/").split("/").filter(Boolean).join(" ");
+  if (!newLeaf) return;
+  const newPath = parent ? parent + "/" + newLeaf : newLeaf;
+  if (newPath === oldPath) return;
+
+  const confirmMsg = currentLang.startsWith("RU")
+    ? `Переименовать папку «${oldPath}» в «${newPath}»? Файлы на диске и пути в базе будут перенесены.`
+    : `Rename folder "${oldPath}" to "${newPath}"? Files on disk and database paths will be moved.`;
+  if (!confirm(confirmMsg)) return;
+
+  showLibStatus(currentLang.startsWith("RU")
+    ? `⏳ Переименование папки ${oldPath}...`
+    : `⏳ Renaming folder ${oldPath}...`);
+
+  // 1. Physical move BEFORE the config save: the disk and the UI must not
+  //    drift apart (see moveFolderCategory).
+  try {
+    const res = await fetch("/api/folder/move", {
+      method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({old_path: oldPath, new_path: newPath}),
+    });
+    const info = await res.json().catch(() => null);
+    if (info && info.ok && info.moved > 0) {
+      showLibStatus(currentLang.startsWith("RU")
+        ? `📦 Перенесено файлов: ${info.moved}`
+        : `📦 Files moved: ${info.moved}`);
+    }
+  } catch (e) { /* the files-check below reconciles the rest */ }
+
+  // 2. Remap the empty-folder list and every artist's genre_path.
+  if (config.folders) {
+    config.folders = [...new Set(config.folders.map(f => {
+      const fp = f.trim().replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
+      if (fp === oldPath) return newPath;
+      if (fp.startsWith(oldPath + "/")) return fp.replace(oldPath + "/", newPath + "/");
+      return f;
+    }))];
+  }
+  allArtists.forEach(a => {
+    if (typeof a === "object") {
+      const ap = (a.genre_path || "").trim().replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
+      if (ap === oldPath) {
+        a.genre_path = newPath;
+      } else if (ap.startsWith(oldPath + "/")) {
+        a.genre_path = ap.replace(oldPath + "/", newPath + "/");
+      }
+    }
+  });
+
+  await saveSettings();
+  await submitFilesCheckJob();
 }
 
 async function removeEmptyFolder(catName) {

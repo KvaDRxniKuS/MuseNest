@@ -239,6 +239,39 @@ class MoveArtistFiles(unittest.TestCase):
         res = lib_mod.move_genre_folder(self.cfg, "Нет", "Тоже/Нет")
         self.assertEqual(res["moved"], 0)
 
+    def test_folder_move_renames_in_place(self):
+        # «Рок» -> «Рок-музыка»: same parent, only the leaf changes — this
+        # is what the ✏️ rename button does.
+        f = _touch(os.path.join(self.dir, "Рок", "Артист", "Альбом",
+                                "Песня.mp3"))
+        db_mod.add_track("Артист", "Песня", "sp-7", "abc00000007", f,
+                         180000)
+
+        res = lib_mod.move_genre_folder(self.cfg, "Рок", "Рок-музыка")
+
+        new_f = os.path.join(self.dir, "Рок-музыка", "Артист", "Альбом",
+                             "Песня.mp3")
+        self.assertFalse(os.path.exists(f))
+        self.assertTrue(os.path.exists(new_f))
+        self.assertEqual(res["moved"], 1)
+        row = db_mod.get_row_by_spotify_id("sp-7")
+        self.assertEqual(os.path.abspath(row["filepath"]),
+                         os.path.abspath(new_f))
+
+    def test_folder_move_renames_a_subfolder(self):
+        # «Рок/Поджанр» -> «Рок/Метал»: the parent stays, the leaf moves.
+        f = _touch(os.path.join(self.dir, "Рок", "Поджанр", "Артист",
+                                "Песня.mp3"))
+
+        lib_mod.move_genre_folder(self.cfg, "Рок/Поджанр", "Рок/Метал")
+
+        self.assertTrue(os.path.exists(
+            os.path.join(self.dir, "Рок", "Метал", "Артист", "Песня.mp3")))
+        self.assertFalse(os.path.exists(os.path.join(self.dir, "Рок",
+                                                     "Поджанр")))
+        self.assertTrue(os.path.exists(os.path.join(self.dir, "Рок")),
+                        "the parent folder stays in place")
+
 
 if __name__ == "__main__":
     unittest.main()
