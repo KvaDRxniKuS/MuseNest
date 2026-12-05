@@ -149,12 +149,21 @@ async function changeLanguage() {
 
 function applyLanguage() {
   const dict = loadedTranslations || {};
+  // Server-baked values that must never come from a translation dict:
+  // the version badge (a dict key «appVersion» would blank it otherwise).
+  const nonTranslatable = new Set(["appVersion"]);
   
   for (const id in dict) {
+    if (nonTranslatable.has(id)) continue;
     const el = document.getElementById(id);
     if (el) {
       if (el.tagName === "INPUT") {
         el.placeholder = dict[id];
+      } else if (el.children && el.children.length > 0) {
+        // Containers must keep their children: a textContent assignment
+        // would destroy nested elements (the h1 used to swallow the
+        // version badge this way).
+        continue;
       } else {
         el.textContent = dict[id];
       }
@@ -284,8 +293,10 @@ function applySourceVisibility() {
 
 function populateForm() {
   const verEl = document.getElementById("appVersion");
-  if (verEl) {
-    verEl.textContent = config.app_version ? "v" + config.app_version : "";
+  if (verEl && config.app_version) {
+    // Never CLEAR the badge: the server bakes the version into the HTML,
+    // a response without app_version must not blank it out.
+    verEl.textContent = "v" + config.app_version;
   }
   document.getElementById("clientId").value = config.spotify_client_id || "";
   document.getElementById("clientSecret").value = config.spotify_client_secret || "";
