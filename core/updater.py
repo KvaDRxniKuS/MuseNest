@@ -203,13 +203,15 @@ def take_scan_on_boot_flag():
     return True
 
 
-def check_and_apply(cfg=None, do_restart=True):
+def check_and_apply(cfg=None, do_restart=True, force=False):
     """One update check. Returns a short report dict; never raises.
 
-    «updated» means the new code is already on disk — when ``do_restart``
-    is True the process has been replaced via execv (this line never
-    returns in that case). Any network problem degrades to a no-op so the
-    scheduled scan still runs."""
+    With ``force`` the version comparison is skipped: the branch zip is
+    re-downloaded and applied even when the version matches — that also
+    repairs a locally broken app tree. «updated» means the new code is
+    already on disk — when ``do_restart`` is True the process has been
+    replaced via execv (this line never returns in that case). Any network
+    problem degrades to a no-op so the scheduled scan still runs."""
     from . import status
     report = {"ok": False, "action": "unknown", "message": ""}
     try:
@@ -225,15 +227,17 @@ def check_and_apply(cfg=None, do_restart=True):
         status.log.info("Обновление: %s", report["message"])
         return report
     local = parse_version(current_version())
-    if local is not None and remote <= local:
+    if not force and local is not None and remote <= local:
         report["action"] = "up_to_date"
         report["ok"] = True
         report["message"] = f"актуальна ({current_version()})"
         return report
 
     new_v = ".".join(str(p) for p in remote)
-    status.log.info("Обновление: найдена версия %s (ветка %s, текущая %s) "
-                    "— скачиваю", new_v, branch, current_version())
+    is_new = local is None or remote > local
+    status.log.info("Обновление: %s версия %s (ветка %s, текущая %s) "
+                    "— скачиваю", "найдена" if is_new else "переустановка",
+                    new_v, branch, current_version())
     try:
         blob = _http_get(
             f"https://codeload.github.com/{REPO_OWNER}/{REPO_NAME}"
@@ -245,7 +249,10 @@ def check_and_apply(cfg=None, do_restart=True):
         status.log.warning("Обновление: %s", report["message"])
         return report
 
-    mark_scan_on_boot()
+    # A scheduled-restore scan is only needed when the version changed: a
+    # forced re-apply of the same build does not re-download the library.
+    if is_new:
+        mark_scan_on_boot()
     status.log.info("Обновление до %s применено (%d файлов) — "
                     "перезапуск, состояние сохранено", new_v, n)
     report.update({"ok": True, "action": "updated", "version": new_v,

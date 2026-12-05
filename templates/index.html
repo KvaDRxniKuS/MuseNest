@@ -7,7 +7,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;800&family=JetBrains+Mono:wght@400;700&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="/static/style.css?v=0.5.44">
+<link rel="stylesheet" href="/static/style.css?v=0.5.45">
 </head>
 <body>
 <div class="container">
@@ -248,6 +248,7 @@
         <button id="saveBtn" class="btn" onclick="saveSettings()">💾 Сохранить</button>
         <button id="testBtn" class="btn btn-secondary" onclick="testSpotify()">🔌 Проверить API</button>
         <button id="ytCheckBtn" class="btn btn-secondary" onclick="checkDownloader()" title="Проверить доступность загрузчика YouTube (yt-dlp + ffmpeg)">▶️ Проверить загрузчик</button>
+        <button id="updateNowBtn" class="btn btn-secondary" onclick="forceUpdate()" title="Проверить обновление прямо сейчас: скачать новую версию с ветки и перезапустить с сохранением состояния">⬆️ Обновить сейчас</button>
         <span id="saveMsg" class="msg"></span>
       </div>
 
@@ -328,7 +329,7 @@
   </div>
 </div>
 
-<script src="/static/app.js?v=0.5.44"></script>
+<script src="/static/app.js?v=0.5.45"></script>
 </body>
 </html>
 

@@ -145,6 +145,37 @@ class CheckAndApply(unittest.TestCase):
         self.assertTrue(upd.take_scan_on_boot_flag())
         self.assertFalse(upd.take_scan_on_boot_flag())
 
+    def test_force_reapplies_even_when_up_to_date(self):
+        blob = _zip_bytes({"app.py": "NEW"})
+        restart_calls = []
+        with mock.patch.object(upd, "current_version",
+                               return_value="1.2.3"), \
+             mock.patch.object(upd, "_http_get", return_value=blob), \
+             mock.patch.object(upd, "_restart",
+                               side_effect=lambda: restart_calls.append(1)):
+            res = self._run((1, 2, 3), force=True)
+
+        self.assertEqual(res["action"], "updated",
+                         "force skips the version gate and re-applies")
+        self.assertEqual(restart_calls, [1])
+        self.assertEqual(open(os.path.join(upd.HERE,
+                                           "app.py")).read(), "NEW")
+        self.assertFalse(os.path.exists(
+            os.path.join(upd.HERE, "data", "scan_on_boot.flag")),
+            "a forced re-apply of the SAME build needs no restore scan")
+
+    def test_a_new_version_still_marks_the_scan_flag(self):
+        blob = _zip_bytes({"app.py": "NEW"})
+        with mock.patch.object(upd, "current_version",
+                               return_value="1.2.3"), \
+             mock.patch.object(upd, "_http_get", return_value=blob), \
+             mock.patch.object(upd, "_restart", side_effect=lambda: None):
+            res = self._run((1, 2, 4), force=True)
+
+        self.assertEqual(res["action"], "updated")
+        self.assertTrue(os.path.exists(
+            os.path.join(upd.HERE, "data", "scan_on_boot.flag")))
+
 
 if __name__ == "__main__":
     unittest.main()

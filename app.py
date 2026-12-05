@@ -210,6 +210,48 @@ def pick_folder():
         return jsonify({"ok": False, "message": str(e)}), 500
 
 
+# Force update from the UI: state shared between the POST that starts the
+# check and the GET the button polls while the worker runs.
+_update_state = {"running": False, "result": None}
+_update_lock = threading.Lock()
+
+
+@app.route("/api/update/check", methods=["POST"])
+def update_check():
+    """Start an immediate update check (force = re-apply even when the
+    version matches). The heavy work runs in a thread: when an update is
+    applied the process is REPLACED via execv and this connection dies —
+    the UI notices and waits for the server to come back."""
+    with _update_lock:
+        if _update_state["running"]:
+            return jsonify({"ok": False,
+                            "message": "Update check already running"}), 409
+        _update_state["running"] = True
+        _update_state["result"] = None
+    data = request.get_json(force=True, silent=True) or {}
+    force = bool(data.get("force"))
+
+    def _work():
+        try:
+            c = cfg_mod.load_config()
+            res = updater_mod.check_and_apply(c, do_restart=True,
+                                              force=force)
+        except Exception as e:
+            res = {"ok": False, "action": "error", "message": str(e)}
+        with _update_lock:
+            _update_state["running"] = False
+            _update_state["result"] = res
+
+    threading.Thread(target=_work, daemon=True).start()
+    return jsonify({"ok": True, "started": True})
+
+
+@app.route("/api/update/state", methods=["GET"])
+def update_state():
+    with _update_lock:
+        return jsonify({"ok": True, **_update_state})
+
+
 @app.route("/api/scan", methods=["POST"])
 def scan():
     c = cfg_mod.load_config()

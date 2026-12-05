@@ -477,6 +477,84 @@ async function checkLibraryFiles() {
   }
 }
 
+/* ------------------------- Force update (UI) ------------------------
+ * Runs the updater immediately: a new version is downloaded, applied and
+ * the app restarts (state preserved); the page waits for the server to
+ * come back and reloads with the new build. A force re-apply of the same
+ * version repairs the app files from the branch. */
+
+function _resetUpdateBtn() {
+  const btn = document.getElementById("updateNowBtn");
+  if (btn) {
+    btn.disabled = false;
+    btn.textContent = currentLang.startsWith("RU")
+      ? "⬆️ Обновить сейчас" : "⬆️ Update now";
+  }
+}
+
+function _waitServerBack() {
+  // The updater replaced the process: poll until the app answers again,
+  // then reload so the new ?v= assets are picked up.
+  fetch("/api/status", {cache: "no-store"})
+    .then(() => setTimeout(() => location.reload(), 1500))
+    .catch(() => setTimeout(_waitServerBack, 2000));
+}
+
+function pollUpdateState() {
+  fetch("/api/update/state")
+    .then(r => r.json())
+    .then(st => {
+      if (st.running) {
+        setTimeout(pollUpdateState, 1500);
+        return;
+      }
+      const res = st.result || {};
+      if (res.action === "updated") {
+        showLibStatus(currentLang.startsWith("RU")
+          ? `✅ Обновление применено (v${res.version}) — перезапуск...`
+          : `✅ Update applied (v${res.version}) — restarting...`);
+        _waitServerBack();
+      } else if (res.action === "up_to_date") {
+        _resetUpdateBtn();
+        showLibStatus(currentLang.startsWith("RU")
+          ? `✅ Версия ${res.message || "актуальна"}`
+          : `✅ Already up to date ${res.message || ""}`);
+        setTimeout(hideLibStatus, 4000);
+      } else {
+        _resetUpdateBtn();
+        showLibStatus((currentLang.startsWith("RU")
+          ? "⚠️ Обновление: " : "⚠️ Update: ") + (res.message || "ошибка"));
+        setTimeout(hideLibStatus, 6000);
+      }
+    })
+    .catch(() => {
+      // No answer from /api/update/state: the server is already
+      // restarting with the new version.
+      showLibStatus(currentLang.startsWith("RU")
+        ? "🔁 Перезапуск с новой версией..." : "🔁 Restarting with the new version...");
+      _waitServerBack();
+    });
+}
+
+async function forceUpdate() {
+  const btn = document.getElementById("updateNowBtn");
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = currentLang.startsWith("RU")
+      ? "⏳ Проверка..." : "⏳ Checking...";
+  }
+  showLibStatus(currentLang.startsWith("RU")
+    ? "⏳ Проверка обновления..." : "⏳ Checking for updates...");
+  try {
+    await fetch("/api/update/check", {
+      method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({force: true}),
+    });
+  } catch (e) { /* the state poll below handles a dying server */ }
+  setTimeout(pollUpdateState, 800);
+}
+
 /* ------------------------- Downloader self-test (YouTube) ------------------------ */
 
 function ytCheckShow(msg, ok) {
