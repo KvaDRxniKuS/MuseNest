@@ -15,6 +15,7 @@ from core import spotify as sp_mod
 from core import source as src_mod
 from core import status, db, monitor, library as lib_mod
 from core import jobs as jobs_mod
+from core import updater as updater_mod
 from flask import Flask, render_template, request, jsonify
 
 app = Flask(__name__)
@@ -67,9 +68,38 @@ def _scheduler():
         try:
             c = cfg_mod.load_config()
             if c["monitor_enabled"] and c.get("artists") and c.get("spotify_client_id"):
+                # «Сперва обновление, потом скан»: the update check rides on
+                # the scan timer; when a new version is applied the process
+                # is replaced (state preserved) and the scan runs right
+                # after boot via the scan_on_boot flag.
+                try:
+                    updater_mod.check_and_apply(c)
+                except Exception as ue:
+                    log.error("Update check failed: %s", ue)
                 monitor.run_scan(c)
         except Exception as e:
             log.error("Scheduler error: %s", e)
+
+
+def _scan_on_boot():
+    """The scheduled scan that follows an update restart."""
+    try:
+        time.sleep(5)
+        c = cfg_mod.load_config()
+        if c["monitor_enabled"] and c.get("artists") and c.get("spotify_client_id"):
+            status.log.info("Запуск скана после обновления")
+            monitor.run_scan(c)
+    except Exception as e:
+        log.error("Post-update scan failed: %s", e)
+
+
+# An update restart must not swallow the scheduled scan: the updater leaves
+# a marker and the scan starts right after boot.
+try:
+    if updater_mod.take_scan_on_boot_flag():
+        threading.Thread(target=_scan_on_boot, daemon=True).start()
+except Exception as e:
+    log.error("scan_on_boot check failed: %s", e)
 
 
 @app.route("/")
@@ -469,6 +499,13 @@ def _background_files_check():
             lib_mod.reconcile_artists_files(c)
         except Exception:
             status.log.exception("Artist folder reconciliation failed")
+        # Then the full repair pass: same-named track dedup in the tree and
+        # same-named file dedup on disk (full album wins, newest fallback),
+        # DB rows re-pointed at the kept files.
+        try:
+            lib_mod.repair_library_files(c)
+        except Exception:
+            status.log.exception("Library repair failed")
         lib_mod.check_library_files(c)
     return _run
 

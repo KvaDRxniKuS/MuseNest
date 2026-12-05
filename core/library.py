@@ -415,6 +415,148 @@ def move_genre_folder(cfg, old_path, new_path):
     return {"moved": moved, "db_updated": db_updated, "dirs_removed": 1}
 
 
+def repair_library_files(cfg):
+    """«Кнопка сканирования папки чинит всё»: apply the dedup rules to an
+    EXISTING library without any source access.
+
+    1. Same-named tracks per artist in the tree (0.5.41): releases like
+       «Wretched and Divine» / «…: Ultimate Edition» still carrying the
+       same song twice lose the extra copies (full album > single).
+    2. Same-named files per artist on disk: a track may exist in two album
+       folders (the original album AND the Ultimate Edition copy). The
+       keeper is the file in the album the (deduped) tree says the track
+       lives in; otherwise the newest one. The rest is deleted and the
+       tracks.db rows are re-pointed at the keeper — no pointless
+       re-downloads afterwards."""
+    import sqlite3
+    from . import db as db_mod
+
+    stats = {"tracks_deduped": 0, "files_deduped": 0, "db_updated": 0}
+    save_folder = cfg.get("save_folder", "downloads")
+
+    with _LIB_LOCK:
+        lib = load_library()
+        for art in lib.get("artists", []):
+            albums = art.get("albums", [])
+            drop = set()
+            names_seen = set()
+            for alb in sorted(albums,
+                              key=lambda x: 0
+                              if x.get("album_type") == "album" else 1):
+                for trk in alb.get("tracks", []):
+                    key = sanitize_name(trk.get("name") or "").lower()
+                    if not key:
+                        continue
+                    if key in names_seen:
+                        drop.add(str(trk.get("id")))
+                        continue
+                    names_seen.add(key)
+            if drop:
+                for alb in albums:
+                    alb["tracks"] = [t for t in alb.get("tracks", [])
+                                     if str(t.get("id")) not in drop]
+                stats["tracks_deduped"] += len(drop)
+                status.log.info("Дедуп дерева: у «%s» удалено %d дублей "
+                                "треков", art.get("name"), len(drop))
+        if stats["tracks_deduped"]:
+            save_library(lib)
+
+    if not os.path.isdir(save_folder):
+        return stats
+
+    dir_map = _map_artist_dirs(save_folder)
+    conn = None
+    try:
+        conn = sqlite3.connect(db_mod.DB_PATH)
+        cur = conn.cursor()
+        for a in cfg.get("artists", []):
+            if not (isinstance(a, dict) and a.get("name")):
+                continue
+            name = str(a["name"]).strip()
+            sanitized = sanitize_name(name)
+            if not sanitized:
+                continue
+            dirs_ = [p for p in dir_map.get(sanitized.lower(), [])
+                     if os.path.isdir(p)]
+            if not dirs_:
+                continue
+            art_lib = next((x for x in lib.get("artists", [])
+                            if str(x.get("name") or "").lower()
+                            == name.lower()), None)
+            album_of = {}
+            for alb in (art_lib or {}).get("albums", []):
+                for trk in alb.get("tracks", []):
+                    album_of.setdefault(
+                        sanitize_name(trk.get("name") or "").lower(),
+                        sanitize_name(alb.get("name") or "").lower())
+            canonical = _artist_root(save_folder, sanitized,
+                                     a.get("genre_path") or "")
+            groups = {}
+            for d in dirs_:
+                for root, _ds, fs in os.walk(d):
+                    for f in fs:
+                        if f.lower().endswith(".mp3"):
+                            groups.setdefault(f.lower(),
+                                              []).append(os.path.join(root, f))
+            for key, paths in sorted(groups.items()):
+                if len(paths) < 2:
+                    continue
+                keeper = None
+                # groups are keyed by FILENAME, the tree by TRACK NAME —
+                # strip the extension before the lookup.
+                name_key = key[:-4] if key.endswith(".mp3") else key
+                album = album_of.get(name_key)
+                if album:
+                    # Case-insensitive: the tree stores a lowercased album
+                    # name, the disk keeps its real casing.
+                    want_l = os.path.join(canonical, album).lower() + os.sep
+                    for p in paths:
+                        if os.path.dirname(p).lower() + os.sep == want_l:
+                            keeper = p
+                            break
+                if keeper is None:
+                    in_canon = [p for p in paths
+                                if os.path.dirname(p) == canonical
+                                or os.path.dirname(p).startswith(
+                                    canonical + os.sep)]
+                    pool = in_canon or paths
+                    try:
+                        keeper = max(pool, key=os.path.getmtime)
+                    except OSError:
+                        keeper = pool[0]
+                for p in sorted(paths):
+                    if p == keeper:
+                        continue
+                    try:
+                        os.remove(p)
+                        stats["files_deduped"] += 1
+                        cur.execute("UPDATE tracks SET filepath=? "
+                                    "WHERE filepath=?", (keeper, p))
+                        if cur.rowcount and cur.rowcount > 0:
+                            stats["db_updated"] += cur.rowcount
+                        status.log.info("Дубликат файла удалён: %s "
+                                        "(оставлен %s)", p, keeper)
+                    except OSError as e:
+                        status.log.warning("Не удалось удалить дубликат "
+                                           "%s: %s", p, e)
+            for d in dirs_:
+                _prune_tree_upward(d, save_folder)
+        conn.commit()
+    except Exception as e:
+        status.log.warning("Очистка дубликатов не удалась: %s", e)
+    finally:
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
+    if stats["files_deduped"] or stats["tracks_deduped"]:
+        status.log.info("Очистка завершена: дублей треков %d, файлов %d, "
+                        "записей БД %d", stats["tracks_deduped"],
+                        stats["files_deduped"], stats["db_updated"])
+    return stats
+
+
 def check_library_files(cfg, lib=None):
     if lib is None:
         lib = load_library()
