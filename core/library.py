@@ -1095,6 +1095,32 @@ def sync_artist_to_library(spot_artist, artist_id, albums, src, cfg):
         for alb in albums:
             if alb["id"] in album_nodes_map:
                 artist_node["albums"].append(album_nodes_map[alb["id"]])
+
+        # One artist — one track per name: releases like «Wretched and
+        # Divine» / «…: Ultimate Edition» (or an album + its single) list
+        # the SAME songs under different ids. Full albums win over singles,
+        # otherwise the source order decides; duplicates are dropped so the
+        # tree and the downloads stay consistent.
+        drop_ids = set()
+        names_seen = set()
+        for alb in sorted(albums,
+                          key=lambda x: 0 if x.get("album_type") == "album"
+                          else 1):
+            node = album_nodes_map.get(alb["id"])
+            if not node:
+                continue
+            for trk in node.get("tracks", []):
+                key = sanitize_name(trk.get("name") or "").lower()
+                if not key:
+                    continue
+                if key in names_seen:
+                    drop_ids.add(str(trk.get("id")))
+                    continue
+                names_seen.add(key)
+        if drop_ids:
+            for node in artist_node["albums"]:
+                node["tracks"] = [t for t in node.get("tracks", [])
+                                  if str(t.get("id")) not in drop_ids]
                 
         new_artists = []
         replaced = False

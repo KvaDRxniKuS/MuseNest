@@ -766,6 +766,8 @@ def scan_artist(src, artist_entry, cfg):
     status.status["current_stage"] = f"Сбор треков: {spot_artist} — подготовка..."
     seen = set()
     tracks = []
+    # Normalized track name -> album it was first seen in (per artist).
+    artist_names_seen = {}
     from . import library as lib_mod
     lib_data = lib_mod.load_library()
     
@@ -800,10 +802,12 @@ def scan_artist(src, artist_entry, cfg):
         alb_id = al["id"]
         if alb_id in album_tracks_map:
             alb_name, tracks_data = album_tracks_map[alb_id]
-            # Zvuk (и не только) иногда отдаёт в одном альбоме несколько
-            # копий трека с одним и тем же названием и разными id — без
-            # фильтра они качаются несколько раз в один и тот же файл.
-            album_names_seen = set()
+            # У одного исполнителя не должно быть двух треков с одним
+            # названием: Zvuk отдаёт одну песню пятью копиями в альбоме,
+            # а релизы вида «Wretched and Divine» / «…: Ultimate Edition»
+            # содержат одни и те же треки под разными id. Дедуп глобальный
+            # по артисту: первая копия (полный альбом приоритетнее сингла,
+            # далее порядок источника) живёт, остальные отбрасываются.
             for t in tracks_data:
                 if _stopped():
                     break
@@ -812,13 +816,14 @@ def scan_artist(src, artist_entry, cfg):
                     continue
                 seen.add(tid)
                 name_key = _sanitize(t.get("name") or "").lower()
-                if name_key and name_key in album_names_seen:
+                if name_key and name_key in artist_names_seen:
                     status.log.info(
-                        "Дубликат в альбоме «%s» пропущен: %s (id %s)",
-                        alb_name, t.get("name"), tid)
+                        "Дубликат трека «%s» пропущен (уже есть в альбоме "
+                        "«%s», копия из «%s»)", t.get("name"),
+                        artist_names_seen[name_key], alb_name)
                     continue
                 if name_key:
-                    album_names_seen.add(name_key)
+                    artist_names_seen[name_key] = alb_name
 
                 t["album_name"] = alb_name
 
@@ -833,7 +838,6 @@ def scan_artist(src, artist_entry, cfg):
         return
 
     status.log.info("Total unique tracks: %d", len(tracks))
-
     # Build a set of normalized track names currently on disk for this artist (any folder)
     disk_track_names = set()
     sanitized_art = _sanitize(spot_artist)

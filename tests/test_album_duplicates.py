@@ -97,7 +97,9 @@ class AlbumNameDuplicates(unittest.TestCase):
         self.assertIn("brutal.exe", submitted)
         self.assertIn("NO MOMENTO", submitted)
 
-    def test_the_same_name_in_another_album_is_kept(self):
+    def test_the_same_name_in_another_album_is_deduped(self):
+        # «Wretched and Divine» vs «Wretched and Divine: Ultimate Edition»:
+        # the same song in two releases is ONE track for the artist.
         src_album = self.src.album
 
         def _albums(*a, **k):
@@ -112,8 +114,36 @@ class AlbumNameDuplicates(unittest.TestCase):
 
         submitted = self._scan()
 
-        self.assertEqual(submitted.count("brutal.exe"), 2,
-                         "same name in DIFFERENT albums is legitimate")
+        self.assertEqual(submitted.count("brutal.exe"), 1,
+                         "one artist must not have two same-named tracks")
+
+    def test_the_full_album_copy_wins_over_the_single(self):
+        # The single comes first in the source order, but the full album
+        # must win the right to carry the song.
+        def _albums(*a, **k):
+            return [{"id": "alb-2", "name": "single", "album_type": "single"},
+                    self.src.album]
+        self.src.get_albums = _albums
+
+        def _tracks(album_id, album_name="", artist_name=""):
+            return [{"id": f"{album_id}-t", "name": "brutal.exe"}]
+        self.src.get_album_tracks = _tracks
+
+        folders = []
+
+        def _recorder(t, a, c, w=1):
+            self.submitted.append(t["name"])
+            folders.append(t["album_name"])
+        self.src_patcher = mock.patch.object(mon, "process_track",
+                                             side_effect=_recorder)
+        self.src_patcher.start()
+        self.addCleanup(self.src_patcher.stop)
+
+        submitted = self._scan()
+
+        self.assertEqual(submitted.count("brutal.exe"), 1)
+        self.assertEqual(folders, ["brutal"],
+                         "the full album's copy is the one downloaded")
 
 
 if __name__ == "__main__":
