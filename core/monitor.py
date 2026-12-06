@@ -145,6 +145,22 @@ def process_track(track, spot_artist, cfg, worker_id=1):
     dur = track.get("duration_ms") or 0
     query = f"{spot_artist} {track_name}"
 
+    # Quick local filter check FIRST — before the Zvuk branch too: the
+    # Zvuk path used to download before the filter ran, so slowed/karaoke
+    # variants that the stop list would have refused were downloaded anyway.
+    blacklist_l = [b.lower().strip() for b in (cfg.get("blacklist") or []) if b and b.strip()]
+    query_l = query.lower()
+    if any(b in query_l for b in blacklist_l):
+        try:
+            from . import library as lib_mod
+            lib_mod.update_track_status(spot_artist, album_name, track["id"], downloaded=False, no_match=True, error_code="ERR-3")
+        except Exception:
+            pass
+        status.log.info("Filter error (ERR-3): %s - %s", spot_artist, track_name)
+        status.inc("failed")
+        set_thread_state(worker_id, "idle", "⚠️ Фильтр: " + track_name)
+        return
+
     # Decide where to get the audio. zvuk- ids can only be served by Zvuk;
     # otherwise the per-artist/global downloader decides (youtube default).
     tid = str(track.get("id") or "")
@@ -165,20 +181,6 @@ def process_track(track, spot_artist, cfg, worker_id=1):
             status.log.warning("Zvuk failed for %s - %s, trying YouTube: %s", spot_artist, track_name, e)
             set_thread_state(worker_id, "searching", f"🔍 YouTube (после Zvuk): {track_name}")
             # fall through to the YouTube path below
-
-    # Quick local filter check: skip blacklisted words in track/query immediately
-    blacklist_l = [b.lower().strip() for b in (cfg.get("blacklist") or []) if b and b.strip()]
-    query_l = query.lower()
-    if any(b in query_l for b in blacklist_l):
-        try:
-            from . import library as lib_mod
-            lib_mod.update_track_status(spot_artist, album_name, track["id"], downloaded=False, no_match=True, error_code="ERR-3")
-        except Exception:
-            pass
-        status.log.info("Filter error (ERR-3): %s - %s", spot_artist, track_name)
-        status.inc("failed")
-        set_thread_state(worker_id, "idle", "⚠️ Фильтр: " + track_name)
-        return
 
     # Update global status stage with Artist and Album name
     status.status["current_stage"] = f"Скачивание: {spot_artist} — {album_name}"
@@ -768,6 +770,11 @@ def scan_artist(src, artist_entry, cfg):
     tracks = []
     # Normalized track name -> album it was first seen in (per artist).
     artist_names_seen = {}
+    # Stop lists resolved ONCE, before any download thread starts: the
+    # filters must run BEFORE the search/download («они же всё равно
+    # отсеются» — так отсеются до скачивания, а не после).
+    blacklist_l = [b.lower().strip() for b in (cfg.get("blacklist") or [])
+                   if b and b.strip()]
     from . import library as lib_mod
     lib_data = lib_mod.load_library()
     
@@ -830,6 +837,37 @@ def scan_artist(src, artist_entry, cfg):
                 # Skip if this track/album/artist is ignored
                 if lib_mod.is_track_ignored(spot_artist, alb_name, tid, lib_data):
                     status.log.info("Skipping ignored track: %s - %s - %s", spot_artist, alb_name, t["name"])
+                    continue
+
+                # Stop lists FIRST: a blacklisted name never even enters the
+                # download queue (marked ERR-3 in the tree, same as the
+                # per-track filter).
+                track_query_l = f"{spot_artist} {t.get('name') or ''}".lower()
+                if any(b in track_query_l for b in blacklist_l):
+                    status.log.info("Фильтр (стоп-лист, до скачивания): %s - %s",
+                                    spot_artist, t.get("name"))
+                    try:
+                        lib_mod.update_track_status(
+                            spot_artist, alb_name, tid, no_match=True,
+                            error_code="ERR-3")
+                    except Exception:
+                        pass
+                    continue
+
+                # Vocal-stripped uploads (караоке/минус/instrumental) are
+                # never downloaded regardless of the stop list (0.5.32).
+                # The check compares the full name against its BASE (the
+                # name without qualifier brackets): a track that NAMES
+                # itself karaoke must not self-exempt — it is a variant of
+                # the base song.
+                full_name = t.get("name") or ""
+                base_name = mat_mod._CLEAN_RE.sub(" ", full_name).strip() \
+                    or full_name
+                if base_name != full_name and qualifiers.analyze(
+                        full_name, base_name, spot_artist, alb_name)["drop"]:
+                    status.log.info("Без вокала (караоке/минус) пропущен "
+                                    "до скачивания: %s - %s",
+                                    spot_artist, full_name)
                     continue
 
                 tracks.append(t)
