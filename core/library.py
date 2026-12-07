@@ -416,6 +416,36 @@ def move_genre_folder(cfg, old_path, new_path):
     return {"moved": moved, "db_updated": db_updated, "dirs_removed": 1}
 
 
+def _audio_duration_seconds(path):
+    """Actual audio length in seconds via mutagen (mp3/flac/m4a/…); None
+    when the file is unreadable, empty or mutagen is unavailable — the
+    caller must treat None as «no confident verdict»."""
+    try:
+        from mutagen import File as _mutagen_file
+    except ImportError:
+        return None
+    try:
+        m = _mutagen_file(path)
+        if m is None or getattr(m, "info", None) is None:
+            return None
+        return float(m.info.length)
+    except Exception:
+        return None
+
+
+# A library track this far off its metadata duration is not the song the
+# row promises. Versions/extended mixes never reach the library (the
+# qualifiers refuse them), so only genuinely wrong content — podcast
+# episodes, interviews, audiobook chapters — stays this far off. The
+# tagger tags whatever it downloaded, so ID3 «Altare — Track» on a
+# two-hour podcast looks correct; duration is the honest signal.
+_CONTENT_MISMATCH_SEC = 90.0
+# …and a «track» whose METADATA itself promises 20+ minutes is not music
+# either (the Zvuk/metadata search can hand back a podcast episode with
+# its own long duration — the file-vs-metadata check is then meaningless).
+_CONTENT_MAX_METADATA_SEC = 1200.0
+
+
 def repair_library_files(cfg):
     """«Кнопка сканирования папки чинит всё»: apply the dedup rules to an
     EXISTING library without any source access.
@@ -637,12 +667,89 @@ def repair_library_files(cfg):
                     save_library(lib)
         except Exception:
             pass
+
+    # ---- 4. Content audit (0.5.59): a downloaded file whose AUDIO length
+    # contradicts the metadata duration by minutes is not the song the row
+    # promises — podcast episodes/interviews/audiobook chapters got
+    # matched, downloaded and then TAGGED with the track's proper ID3 tags,
+    # so everything looks right except the sound. Same consequence as the
+    # stop-list stage: the file and the tracks.db row are deleted, the
+    # tree status resets, the next scan re-downloads a proper version.
+    metadata_deleted = 0
+    deleted_pairs = set()
+    conn = None
+    try:
+        conn = sqlite3.connect(db_mod.DB_PATH)
+        cur = conn.cursor()
+        cur.execute("SELECT id, artist, track, filepath, duration_ms "
+                    "FROM tracks")
+        for rid, artist, track, fpath, duration_ms in cur.fetchall():
+            expected_s = (duration_ms or 0) / 1000.0
+            if not fpath or not os.path.exists(fpath):
+                continue          # stale rows are not this stage's business
+            if expected_s >= _CONTENT_MAX_METADATA_SEC:
+                pass              # «track» this long IS the wrong content
+            else:
+                if expected_s < 30:
+                    continue      # no confident expectation — never guess
+                actual_s = _audio_duration_seconds(fpath)
+                if actual_s is None:
+                    continue      # unreadable audio — no confident verdict
+                if abs(actual_s - expected_s) < _CONTENT_MISMATCH_SEC:
+                    continue
+            try:
+                os.remove(fpath)
+                _prune_tree_upward(os.path.dirname(fpath), save_folder)
+            except OSError as e:
+                status.log.warning("Не удалось удалить файл с чужим "
+                                   "контентом %s: %s", fpath, e)
+            cur.execute("DELETE FROM tracks WHERE id=?", (rid,))
+            metadata_deleted += 1
+            deleted_pairs.add((str(artist or "").lower(),
+                               str(track or "").lower()))
+            status.log.info("Не-музыкальный контент (подкаст/интервью?): "
+                            "%s — %s [удалён, будет перекачан]",
+                            artist, track)
+        conn.commit()
+    except Exception as e:
+        status.log.warning("Аудит контента не удался: %s", e)
+    finally:
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
+    stats["metadata_deleted"] = metadata_deleted
+    if deleted_pairs:
+        try:
+            with _LIB_LOCK:
+                lib = load_library()
+                changed = False
+                for art in lib.get("artists", []):
+                    for alb in art.get("albums", []):
+                        for trk in alb.get("tracks", []):
+                            pair = (str(art.get("name") or "").lower(),
+                                    str(trk.get("name") or "").lower())
+                            if pair in deleted_pairs and (
+                                    trk.get("downloaded")
+                                    or trk.get("no_match")
+                                    or trk.get("error_code")):
+                                trk["downloaded"] = False
+                                trk["no_match"] = False
+                                trk["error_code"] = ""
+                                changed = True
+                if changed:
+                    save_library(lib)
+        except Exception:
+            pass
     if stats["files_deduped"] or stats["tracks_deduped"] \
-            or stats["blacklist_deleted"]:
+            or stats["blacklist_deleted"] or stats["metadata_deleted"]:
         status.log.info("Очистка завершена: дублей треков %d, файлов %d, "
-                        "записей БД %d, стоп-лист удалено %d",
+                        "записей БД %d, стоп-лист удалено %d, "
+                        "не-музыкальных %d",
                         stats["tracks_deduped"], stats["files_deduped"],
-                        stats["db_updated"], stats["blacklist_deleted"])
+                        stats["db_updated"], stats["blacklist_deleted"],
+                        stats["metadata_deleted"])
     return stats
 
 

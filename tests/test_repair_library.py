@@ -241,5 +241,118 @@ class StopListCleanup(unittest.TestCase):
         self.assertIsNone(db_mod.get_row_by_spotify_id("sp-10"))
 
 
+class MetadataAudit(unittest.TestCase):
+    """«Сверить файлы» аудит контента (0.5.59): подкасты/интервью, скачанные
+    ВМЕСТО трека, обклеены правильными ID3-тегами — единственный честный
+    сигнал это длительность аудио против duration_ms из метаданных."""
+
+    def setUp(self):
+        self._lib_path = lib_mod._LIBRARY_PATH
+        lib_mod._LIBRARY_PATH = os.path.join(tempfile.mkdtemp(),
+                                             "library.json")
+        self._db = db_mod.DB_PATH
+        db_mod.DB_PATH = os.path.join(tempfile.mkdtemp(), "tracks.db")
+        db_mod.init()
+        self.dir = tempfile.mkdtemp()
+        self._load_cfg = cfg_mod.load_config
+        self._cfg = {"save_folder": self.dir,
+                     "artists": [{"name": "Altare", "genre_path": ""}]}
+        patcher = mock.patch.object(cfg_mod, "load_config",
+                                    return_value=dict(self._cfg))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def tearDown(self):
+        cfg_mod.load_config = self._load_cfg
+        shutil.rmtree(os.path.dirname(lib_mod._LIBRARY_PATH),
+                      ignore_errors=True)
+        lib_mod._LIBRARY_PATH = self._lib_path
+        db_mod.DB_PATH = self._db
+        shutil.rmtree(self.dir, ignore_errors=True)
+
+    def _seed_lib(self, lib):
+        lib_mod.save_library(lib)
+
+    def _seed_tree(self, artist="Altare", track="Shine"):
+        self._seed_lib({"artists": [{
+            "name": artist, "id": "a-1", "albums": [
+                {"id": "al-1", "name": "Album", "album_type": "album",
+                 "tracks": [{"id": "t-1", "name": track,
+                             "downloaded": True}]}]}]})
+
+    def _seed_row(self, track="Shine", artist="Altare", duration_ms=210000):
+        f = _touch(os.path.join(self.dir, artist, "Album",
+                                "%s.mp3" % track.replace(" ", "_")))
+        db_mod.add_track(artist, track, "sp-audit-1", "vid0000001",
+                         f, duration_ms)
+        return f
+
+    def test_a_podcast_file_is_deleted_with_its_row(self):
+        self._seed_tree()
+        f = self._seed_row()          # метаданные обещают 210 с
+        with mock.patch.object(lib_mod, "_audio_duration_seconds",
+                               return_value=3600.0):   # а скачан подкаст
+            res = lib_mod.repair_library_files(self._cfg)
+
+        self.assertEqual(res["metadata_deleted"], 1)
+        self.assertFalse(os.path.exists(f))
+        self.assertIsNone(db_mod.get_row_by_spotify_id("sp-audit-1"))
+        lib = lib_mod.load_library()
+        trk = lib["artists"][0]["albums"][0]["tracks"][0]
+        self.assertFalse(trk["downloaded"],
+                         "дерево сброшено — скан перекачает заново")
+
+    def test_a_normal_song_survives(self):
+        self._seed_tree()
+        f = self._seed_row()
+        with mock.patch.object(lib_mod, "_audio_duration_seconds",
+                               return_value=208.0):
+            res = lib_mod.repair_library_files(self._cfg)
+
+        self.assertEqual(res["metadata_deleted"], 0)
+        self.assertTrue(os.path.exists(f))
+        self.assertIsNotNone(db_mod.get_row_by_spotify_id("sp-audit-1"))
+
+    def test_small_deviation_is_tolerated(self):
+        self._seed_tree()
+        f = self._seed_row()                      # 210 с ожидается
+        with mock.patch.object(lib_mod, "_audio_duration_seconds",
+                               return_value=280.0):   # 70 с — не подкаст
+            res = lib_mod.repair_library_files(self._cfg)
+
+        self.assertEqual(res["metadata_deleted"], 0)
+        self.assertTrue(os.path.exists(f))
+
+    def test_metadata_without_duration_is_never_deleted(self):
+        self._seed_tree()
+        f = self._seed_row(duration_ms=0)         # длительность неизвестна
+        with mock.patch.object(lib_mod, "_audio_duration_seconds",
+                               return_value=3600.0):
+            res = lib_mod.repair_library_files(self._cfg)
+
+        self.assertEqual(res["metadata_deleted"], 0)
+        self.assertTrue(os.path.exists(f))
+
+    def test_unreadable_audio_is_never_deleted(self):
+        # мусорные байты — mutagen вернёт None; вердикта нет, файл живёт
+        self._seed_tree()
+        f = self._seed_row()
+        res = lib_mod.repair_library_files(self._cfg)
+
+        self.assertEqual(res["metadata_deleted"], 0)
+        self.assertTrue(os.path.exists(f))
+
+    def test_a_track_metadata_longer_than_20min_is_deleted(self):
+        # сам «трек» в метаданных — часовой эпизод подкаста (ветка Zvuk
+        # отдал эпизод как трек): файл-vs-метаданные бессмысленны, удаляем
+        self._seed_tree(track="Подкаст про музыку")
+        f = self._seed_row(track="Подкаст про музыку", duration_ms=3600000)
+        res = lib_mod.repair_library_files(self._cfg)
+
+        self.assertEqual(res["metadata_deleted"], 1)
+        self.assertFalse(os.path.exists(f))
+        self.assertIsNone(db_mod.get_row_by_spotify_id("sp-audit-1"))
+
+
 if __name__ == "__main__":
     unittest.main()
