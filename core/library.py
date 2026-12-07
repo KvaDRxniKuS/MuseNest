@@ -1,4 +1,5 @@
 import os
+import re
 import json
 import logging
 from . import config as cfg_mod
@@ -427,12 +428,37 @@ def repair_library_files(cfg):
        keeper is the file in the album the (deduped) tree says the track
        lives in; otherwise the newest one. The rest is deleted and the
        tracks.db rows are re-pointed at the keeper — no pointless
-       re-downloads afterwards."""
+       re-downloads afterwards.
+    3. Stop-list cleanup: tracks whose NAME matches the user's blacklist
+       (слowed/karaoke…) or which are vocal-stripped variants (0.5.32) and
+       were downloaded before these rules existed are DELETED — the file,
+       the tracks.db row (so the track becomes eligible for a clean
+       re-download) and the tree status is reset for a future download."""
     import sqlite3
     from . import db as db_mod
+    from . import qualifiers
 
     stats = {"tracks_deduped": 0, "files_deduped": 0, "db_updated": 0}
+    stats["blacklist_deleted"] = 0
     save_folder = cfg.get("save_folder", "downloads")
+    blacklist_l = [b.lower().strip()
+                   for b in (cfg.get("blacklist") or []) if b and b.strip()]
+
+    def _name_blacklisted(title):
+        if not blacklist_l:
+            return False
+        t_l = str(title or "").lower()
+        return any(b in t_l for b in blacklist_l)
+
+    def _vocal_stripped_variant(full_name, artist_name):
+        """A qualifier-bracketed name whose base song is NOT itself
+        voiceless: «Song (Karaoke Version)» is a variant of «Song»."""
+        base = re.sub(r"\(.*?\)|\[.*?\]", " ",
+                      str(full_name or "")).strip()
+        if not base or base == full_name:
+            return False
+        return qualifiers.analyze(full_name, base,
+                                  artist_name)["drop"]
 
     with _LIB_LOCK:
         lib = load_library()
@@ -550,10 +576,73 @@ def repair_library_files(cfg):
                 conn.close()
             except Exception:
                 pass
-    if stats["files_deduped"] or stats["tracks_deduped"]:
+
+    # ---- 3. Stop-list cleanup: already-downloaded tracks whose names the
+    # stop lists would refuse today (the user just added «slowed» or the
+    # karaoke rule came later) are deleted: the file AND the tracks.db row,
+    # so a clean version may be re-downloaded later (the tree status resets
+    # with the row gone).
+    deleted_rows = 0
+    try:
+        conn = sqlite3.connect(db_mod.DB_PATH)
+        cur = conn.cursor()
+        cur.execute("SELECT id, artist, track, filepath FROM tracks")
+        for rid, artist, track, fpath in cur.fetchall():
+            full = str(track or "")
+            if not (_name_blacklisted(full)
+                    or _vocal_stripped_variant(full, artist)):
+                continue
+            try:
+                if fpath and os.path.exists(fpath):
+                    os.remove(fpath)
+                    _prune_tree_upward(
+                        os.path.dirname(fpath), save_folder)
+            except OSError as e:
+                status.log.warning("Не удалось удалить файл стоп-листа "
+                                   "%s: %s", fpath, e)
+            cur.execute("DELETE FROM tracks WHERE id=?", (rid,))
+            deleted_rows += 1
+            status.log.info("Стоп-лист (уже скачан, удалён): %s — %s",
+                            artist, full)
+        conn.commit()
+    except Exception as e:
+        status.log.warning("Очистка стоп-лист-треков не удалась: %s", e)
+    finally:
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
+    stats["blacklist_deleted"] = deleted_rows
+    if deleted_rows:
+        try:
+            with _LIB_LOCK:
+                lib = load_library()
+                changed = False
+                for art in lib.get("artists", []):
+                    for alb in art.get("albums", []):
+                        for trk in alb.get("tracks", []):
+                            full = str(trk.get("name") or "")
+                            if (_name_blacklisted(full)
+                                    or _vocal_stripped_variant(
+                                        full, art.get("name"))):
+                                if (trk.get("downloaded")
+                                        or trk.get("no_match")
+                                        or trk.get("error_code")):
+                                    trk["downloaded"] = False
+                                    trk["no_match"] = False
+                                    trk["error_code"] = ""
+                                    changed = True
+                if changed:
+                    save_library(lib)
+        except Exception:
+            pass
+    if stats["files_deduped"] or stats["tracks_deduped"] \
+            or stats["blacklist_deleted"]:
         status.log.info("Очистка завершена: дублей треков %d, файлов %d, "
-                        "записей БД %d", stats["tracks_deduped"],
-                        stats["files_deduped"], stats["db_updated"])
+                        "записей БД %d, стоп-лист удалено %d",
+                        stats["tracks_deduped"], stats["files_deduped"],
+                        stats["db_updated"], stats["blacklist_deleted"])
     return stats
 
 

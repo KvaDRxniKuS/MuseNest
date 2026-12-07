@@ -151,5 +151,95 @@ class RepairLibrary(unittest.TestCase):
             self.dir, "Артист", "Original")))
 
 
+class StopListCleanup(unittest.TestCase):
+
+    def setUp(self):
+        self._lib_path = lib_mod._LIBRARY_PATH
+        lib_mod._LIBRARY_PATH = os.path.join(tempfile.mkdtemp(),
+                                             "library.json")
+        lib_mod.save_library({"artists": []})
+        self._db = db_mod.DB_PATH
+        db_mod.DB_PATH = os.path.join(tempfile.mkdtemp(), "tracks.db")
+        db_mod.init()
+        self.dir = tempfile.mkdtemp()
+        self._load_cfg = cfg_mod.load_config
+        self._cfg = {"save_folder": self.dir,
+                     "artists": [{"name": "Airfox", "genre_path": ""}]}
+        patcher = mock.patch.object(cfg_mod, "load_config",
+                                    return_value=dict(self._cfg))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def tearDown(self):
+        cfg_mod.load_config = self._load_cfg
+        shutil.rmtree(os.path.dirname(lib_mod._LIBRARY_PATH),
+                      ignore_errors=True)
+        lib_mod._LIBRARY_PATH = self._lib_path
+        db_mod.DB_PATH = self._db
+        shutil.rmtree(self.dir, ignore_errors=True)
+
+    def _seed(self, track_name, blacklist):
+        self._cfg["blacklist"] = blacklist
+        f = _touch(os.path.join(self.dir, "Airfox", "alb", "Song.mp3"),
+                   mtime=1000000000)
+        db_mod.add_track("Airfox", track_name, "sp-9", "vid00000009", f,
+                         180000)
+        return f
+
+    def test_a_blacklisted_downloaded_track_is_deleted_with_its_row(self):
+        f = self._seed("ARMAS BRANCAS (SLOWED)", ["slowed"])
+
+        res = lib_mod.repair_library_files(self._cfg)
+
+        self.assertFalse(os.path.exists(f),
+                         "the file a stop list would refuse is gone")
+        self.assertEqual(res["blacklist_deleted"], 1)
+        self.assertIsNone(db_mod.get_row_by_spotify_id("sp-9"),
+                          "the row is gone: a clean version may be "
+                          "re-downloaded later")
+        self.assertFalse(os.path.exists(os.path.join(self.dir, "Airfox",
+                                                     "alb")),
+                         "the emptied album folder is pruned")
+
+    def test_a_karaoke_variant_is_deleted_without_any_blacklist(self):
+        self._cfg["blacklist"] = []
+        f = self._seed("Song (Karaoke Version)", [])
+
+        res = lib_mod.repair_library_files(self._cfg)
+
+        self.assertFalse(os.path.exists(f))
+        self.assertEqual(res["blacklist_deleted"], 1)
+        self.assertIsNone(db_mod.get_row_by_spotify_id("sp-9"))
+
+    def test_a_clean_track_survives(self):
+        f = self._seed("ARMAS BRANCAS", ["slowed"])
+
+        res = lib_mod.repair_library_files(self._cfg)
+
+        self.assertTrue(os.path.exists(f))
+        self.assertEqual(res["blacklist_deleted"], 0)
+        self.assertIsNotNone(db_mod.get_row_by_spotify_id("sp-9"))
+
+    def test_a_song_named_like_the_stop_word_survives(self):
+        # «Минус» is the song's OWN name (no qualifier brackets): a name
+        # match on the base song is not a variant.
+        f = self._seed("Минус", [])
+
+        res = lib_mod.repair_library_files(self._cfg)
+
+        self.assertTrue(os.path.exists(f))
+        self.assertEqual(res["blacklist_deleted"], 0)
+
+    def test_a_missing_file_still_cleans_the_row(self):
+        self._cfg["blacklist"] = ["slowed"]
+        db_mod.add_track("Airfox", "Song (SLOWED)", "sp-10", "vid0000001",
+                         os.path.join(self.dir, "gone.mp3"), 180000)
+
+        res = lib_mod.repair_library_files(self._cfg)
+
+        self.assertEqual(res["blacklist_deleted"], 1)
+        self.assertIsNone(db_mod.get_row_by_spotify_id("sp-10"))
+
+
 if __name__ == "__main__":
     unittest.main()
