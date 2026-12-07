@@ -173,9 +173,41 @@ def apply_zip(blob):
 
 
 def _restart():
-    """Replace this process with the launcher (deps get re-checked there)."""
-    os.execv(_python(), [_python(),
-                         os.path.join(HERE, "start.py")])
+    """Restart the app so the NEW code actually runs.
+
+    os.execv is NOT reliable here: under pythonw (a GUI-subsystem process
+    on Windows) exec behaves as spawn-and-continue, so the OLD process
+    stayed alive holding port 5000, the freshly spawned one died with
+    «Address already in use» — the files were updated on disk but the old
+    code kept running (the stuck 0.5.45 badge). Instead: remove the tray
+    icon cleanly (no ghost left for a stray click), spawn a detached
+    helper that waits for the port to free and re-launches start.py, then
+    exit THIS process — the port is released and the new build binds."""
+    try:
+        from . import tray as tray_mod
+        tray_mod.stop()
+    except Exception:
+        pass
+    if os.name == "nt":
+        _spawn_windows_restarter()
+        os._exit(0)
+    os.execv(_python(), [_python(), os.path.join(HERE, "start.py")])
+
+
+def _spawn_windows_restarter():
+    """A detached helper: wait for this process to release the port, then
+    run start.py (which re-checks deps and starts the new app)."""
+    import subprocess
+    helper = (
+        "import os, subprocess, sys, time\n"
+        "time.sleep(3)\n"
+        "os.chdir(%r)\n"
+        "subprocess.Popen([sys.executable, 'start.py'])\n"
+    ) % (HERE,)
+    flags = getattr(subprocess, "DETACHED_PROCESS", 0) \
+        | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+    subprocess.Popen([sys.executable, "-c", helper], cwd=HERE,
+                     creationflags=flags, close_fds=True)
 
 
 def _python():

@@ -94,12 +94,28 @@ def autostart_disable():
     return False
 
 
+_ICON = None   # the live pystray.Icon (for a clean removal on restart)
+
+
+def stop():
+    """Remove the tray icon cleanly (used before a self-update restart):
+    no ghost icon is left in the tray for a stray click to hit."""
+    global _ICON
+    icon, _ICON = _ICON, None
+    if icon is not None:
+        try:
+            icon.stop()
+        except Exception:
+            pass
+
+
 def start(port, on_exit=None):
     """Attach the tray icon (detached thread). True on success.
 
     ``on_exit`` is invoked when the user picks «Выход» — the default app
     wiring uses it to stop the server gracefully.
     """
+    global _ICON
     if not available():
         return False
     try:
@@ -153,6 +169,7 @@ def start(port, on_exit=None):
             title="MuseNest — работает в фоне (http://127.0.0.1:%d)" % port,
             menu=menu,
         )
+        _ICON = icon
         icon.run_detached()
         return True
     except Exception as e:

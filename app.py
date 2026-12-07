@@ -1017,6 +1017,25 @@ def get_translation(lang):
     return jsonify(translations)
 
 
+def _port_free(port, attempts=10):
+    """True when the port can be bound right now (retry ~10 s: an update
+    restart releases it within a second, TIME_WAIT edges settle)."""
+    import socket as _socket
+    for _ in range(max(1, attempts)):
+        probe = _socket.socket()
+        try:
+            probe.bind(("0.0.0.0", port))
+            return True
+        except OSError:
+            time.sleep(1)
+        finally:
+            try:
+                probe.close()
+            except OSError:
+                pass
+    return False
+
+
 if __name__ == "__main__":
     threading.Thread(target=_scheduler, daemon=True).start()
 
@@ -1032,6 +1051,13 @@ if __name__ == "__main__":
 
     threading.Thread(target=_tag_backfill, daemon=True).start()
     port = int(os.environ.get("PORT", 5000))
+
+    # Bind BEFORE the tray icon is created: a doomed second instance (e.g.
+    # spawned by an update restart racing the old process) must not leave
+    # an extra tray icon behind.
+    if not _port_free(port):
+        log.warning("Порт %s занят — MuseNest уже запущен; выхожу", port)
+        sys.exit(0)
 
     # No auto-open of the site: the tray icon's left click (or «Открыть
     # MuseNest») is what summons the dispatcher, on demand.
