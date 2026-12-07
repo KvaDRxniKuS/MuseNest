@@ -104,9 +104,10 @@ class ChannelFilePriority(unittest.TestCase):
 
     def test_status_endpoint_exposes_channel_and_version(self):
         import app as app_mod
+        from core import config as cfg
         client = app_mod.app.test_client()
         payload = client.get("/api/status").get_json()
-        self.assertEqual(payload.get("app_version"), "0.5.57")
+        self.assertEqual(payload.get("app_version"), cfg.APP_VERSION)
         self.assertIn(payload.get("update_channel"), ("stable", "beta"))
 
 

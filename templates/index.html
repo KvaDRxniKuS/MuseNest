@@ -7,7 +7,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;800&family=JetBrains+Mono:wght@400;700&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="/static/style.css?v=0.5.57">
+<link rel="stylesheet" href="/static/style.css?v=0.5.58">
 </head>
 <body>
 <div class="container">
@@ -279,7 +279,6 @@
         <div style="display:flex;gap:0.5rem;margin-top:0.35rem;">
           <input id="ytLinkInput" type="text" autocomplete="off" placeholder="🔗 YouTube-ссылка на артиста (канал или видео) — необязательно" style="flex:1;min-width:0;font-size:0.78rem;padding:0.25rem 0.5rem;" onkeydown="if(event.key==='Enter')addArtist()">
         </div>
-        </div>
         <div style="display:flex;gap:0.4rem;align-items:center;margin-top:0.35rem;">
           <span id="targetFolderLabel" style="font-size:0.72rem;color:var(--text-muted);white-space:nowrap;">📁 Папка:</span>
           <select id="targetFolder" onchange="setTargetFolder(this.value)" title="Папка, в которую попадут новые артисты" style="flex:1;min-width:0;font-size:0.78rem;padding:0.2rem 0.35rem;"></select>
@@ -334,7 +333,7 @@
 </div>
 
 <script>window.MUSENEST_BOOT_VERSION = "{{ app_version or '' }}";</script>
-<script src="/static/app.js?v=0.5.57"></script>
+<script src="/static/app.js?v=0.5.58"></script>
 </body>
 </html>
 
