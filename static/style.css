@@ -196,9 +196,18 @@ header p {
   align-items: start;
 }
 
+/* Narrow windows and embedded previews: predictable steps instead of the
+   auto-fit roulette (which dropped the 4th column straight down at mid
+   widths — the layout looked broken). 2×2 pairs, then a single column. */
 @media(max-width: 1400px) {
   .layout {
-    grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+    grid-template-columns: minmax(280px, 340px) minmax(0, 1fr);
+  }
+}
+
+@media(max-width: 950px) {
+  .layout {
+    grid-template-columns: minmax(0, 1fr);
   }
 }
 
