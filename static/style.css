@@ -191,21 +191,24 @@ header p {
 
 .layout {
   display: grid;
-  grid-template-columns: 310px 480px 240px minmax(0, 1fr);
+  grid-template-columns: minmax(280px, 310px) minmax(420px, 480px)
+                         minmax(220px, 240px) minmax(0, 1fr);
   gap: 1.2rem;
   align-items: start;
 }
 
 /* Narrow windows and embedded previews: predictable steps instead of the
-   auto-fit roulette (which dropped the 4th column straight down at mid
-   widths — the layout looked broken). 2×2 pairs, then a single column. */
-@media(max-width: 1400px) {
+   auto-fit roulette. 2×2 pairs well above mobile widths (a preview pane of
+   ~700px gets a tidy dashboard, not a giant single stack), 1 column only
+   on truly small screens. Mins stay below the band's lower edge, so no
+   column can be crushed to a sliver at any width. */
+@media(max-width: 1360px) {
   .layout {
-    grid-template-columns: minmax(280px, 340px) minmax(0, 1fr);
+    grid-template-columns: minmax(300px, 380px) minmax(0, 1fr);
   }
 }
 
-@media(max-width: 950px) {
+@media(max-width: 760px) {
   .layout {
     grid-template-columns: minmax(0, 1fr);
   }
