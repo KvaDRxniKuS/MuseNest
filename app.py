@@ -976,6 +976,25 @@ def reset_filter_errors():
     except Exception as e:
         return jsonify({"ok": False, "message": str(e)}), 500
 
+@app.route("/api/quit", methods=["POST"])
+def quit_app():
+    """Localhost-only stop handle: lets a fresh instance (or the user's
+    tooling) shut down a running MuseNest whose tray icon is gone."""
+    if request.remote_addr not in ("127.0.0.1", "::1"):
+        return jsonify({"ok": False, "message": "localhost only"}), 403
+    log.info("Получен запрос на остановку MuseNest (localhost)")
+    try:
+        status.status["stop_requested"] = True
+    except Exception:
+        pass
+
+    def _die():
+        os._exit(0)
+
+    threading.Timer(0.3, _die).start()
+    return jsonify({"ok": True})
+
+
 @app.route("/api/translations", methods=["GET"])
 def list_translations():
     folder = os.path.join(BASE_DIR, "data", "translations")
@@ -1017,6 +1036,65 @@ def get_translation(lang):
     return jsonify(translations)
 
 
+def _probe_is_musenest(port, timeout=2):
+    """Does the thing holding the port answer like MuseNest?
+    True / False (answers, but not ours) / None (nothing answers — a hung
+    listener)."""
+    import json as _json
+    from urllib.request import urlopen as _urlopen
+    try:
+        with _urlopen("http://127.0.0.1:%d/api/settings" % port,
+                      timeout=timeout) as r:
+            data = _json.loads(r.read().decode("utf-8", "replace"))
+        return isinstance(data, dict) and "app_version" in data
+    except Exception:
+        return None
+
+
+def _busy_pid(port):
+    """The PID listening on the port (Windows netstat; None otherwise)."""
+    if os.name != "nt":
+        return None
+    import subprocess as _sp
+    try:
+        out = _sp.run(["netstat", "-ano"], capture_output=True, text=True,
+                      timeout=10).stdout
+    except Exception:
+        return None
+    for line in out.splitlines():
+        parts = line.split()
+        if len(parts) >= 5 and parts[1].endswith(":%d" % port) \
+                and parts[3].upper() == "LISTENING":
+            return parts[4]
+    return None
+
+
+def _heal_busy_port(port):
+    """A stuck instance (the pre-0.5.50 restart chain could leave one)
+    holds the port: identify it — MuseNest answers /api/settings, or
+    NOTHING answers (a hung listener) — and stop it, so run.bat always
+    wins. A foreign app that ANSWERS is left alone."""
+    pid = _busy_pid(port)
+    if not pid:
+        return False
+    ours = _probe_is_musenest(port)
+    if ours is False:
+        log.warning("Порт %s занят чужим приложением (pid %s) — не трогаю",
+                    port, pid)
+        return False
+    import subprocess as _sp
+    try:
+        _sp.run(["taskkill", "/F", "/PID", pid], capture_output=True,
+                timeout=10)
+        log.warning("Порт %s был занят зависшим экземпляром MuseNest "
+                    "(pid %s) — остановлен", port, pid)
+        return True
+    except Exception as e:
+        log.warning("Не удалось остановить зависший экземпляр (pid %s): %s",
+                    pid, e)
+        return False
+
+
 def _port_free(port, attempts=10):
     """True when the port can be bound right now (retry ~10 s: an update
     restart releases it within a second, TIME_WAIT edges settle)."""
@@ -1054,7 +1132,10 @@ if __name__ == "__main__":
 
     # Bind BEFORE the tray icon is created: a doomed second instance (e.g.
     # spawned by an update restart racing the old process) must not leave
-    # an extra tray icon behind.
+    # an extra tray icon behind. A STUCK instance (a pre-0.5.50 restart
+    # could leave one holding the port) is stopped first — run.bat wins.
+    if os.name == "nt" and not _port_free(port, attempts=1):
+        _heal_busy_port(port)
     if not _port_free(port):
         log.warning("Порт %s занят — MuseNest уже запущен; выхожу", port)
         sys.exit(0)
