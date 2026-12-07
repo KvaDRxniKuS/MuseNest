@@ -45,6 +45,8 @@ const IDS = [
   // the rest of populateForm()
   "appVersion", "audioQuality", "interval", "tolerance", "maxAlbums", "threads",
   "monitorEnabled", "fallback", "artistCount", "blackList",
+  // YouTube request router tiles
+  "dlParallel", "dlDelay", "txt_dlParallel", "txt_dlDelay",
   "txt_interval", "txt_tolerance", "txt_maxAlbums", "txt_threads",
   // target folder for newly added artists
   "targetFolder", "targetFolderLabel", "libraryContainer", "libraryStatusMsg",
@@ -493,6 +495,233 @@ check("populateForm() with zvuk downloader reveals the zvuk token", () => {
   sb.populateForm();
   assert.strictEqual(sb.__els.field_zvukToken.style.display, "");
   assert.strictEqual(sb.__els.field_ytCookieBrowser.style.display, "none");
+});
+
+/* ---------------- YouTube request router tiles ---------------- */
+console.log("\n— YouTube request router tiles —");
+
+check("index.html ships the router tiles with the anti-rate-limit options", () => {
+  const html = fs.readFileSync(path.join(__dirname, "..", "templates", "index.html"), "utf8");
+  assert.ok(/<select id="dlParallel"/.test(html), "#dlParallel tile missing");
+  assert.ok(/<select id="dlDelay"/.test(html), "#dlDelay tile missing");
+  assert.ok(/<option value="1" id="dlp_1">1 — по очереди/.test(html),
+            "dlParallel must offer the safe one-by-one mode");
+  assert.ok(/<option value="3.5" id="dld_3_5">3.5 секунды \(рекомендуется\)/.test(html),
+            "dlDelay must offer the recommended 3.5 s spacing");
+});
+
+/* ---------------- YouTube channel search zone (📺 pill) ---------------- */
+console.log("\n— per-artist YouTube channel search zone —");
+
+const MIRAJ_CH = "https://www.youtube.com/channel/UCp61iuJMfqfYTomVA50RlrQ";
+/* saveSettings() repopulates the form from the server response — the stub must
+   echo the POSTed body back, exactly like the real backend does. */
+const settingsFetch = (url, opts) => Promise.resolve({
+  json: () => Promise.resolve(JSON.parse((opts && opts.body) || "{}")),
+});
+
+check("the artist card renders a channel pill with the channel count", () => {
+  const sb = makeContext("RU-Russian");
+  sb.__setConfig({ music_source: "zvuk", artists: [
+    { name: "Miraj", youtube_channels: [MIRAJ_CH] },
+    { name: "NoChannel" },
+  ] });
+  sb.__setArtists([{ name: "Miraj", youtube_channels: [MIRAJ_CH] },
+                   { name: "NoChannel" }]);
+  sb.__setLibrary({ artists: [ { name: "Miraj", albums: [] },
+                               { name: "NoChannel", albums: [] } ] });
+  sb.renderLibraryTree("");
+  const out = sb.__els.libraryContainer.innerHTML;
+  assert.ok(out.includes("channel-pill"), "the channel pill must be rendered");
+  assert.ok(out.includes("onChannelEdit('Miraj'"),
+            "the pill must open the channel editor for the artist");
+  const withChan = out.slice(out.indexOf("Miraj"), out.indexOf("NoChannel"));
+  assert.ok(withChan.includes(">1<"), "the count of set channels is shown");
+
+  /* Regression: the meta row used to be nowrap + overflow:hidden, so the
+     channel pill (and even the platform select) were clipped on narrow
+     columns. It is now a uniform chip bar that wraps via .artist-meta CSS. */
+  assert.ok(out.includes('class="tree-actions artist-meta"'),
+            "the artist meta row must be the wrapping chip bar");
+  const css = fs.readFileSync(path.join(__dirname, "..", "static", "style.css"), "utf8");
+  const artistMetaRule = css.match(/\.artist-meta\s*{[^}]*}/);
+  assert.ok(artistMetaRule && /flex-wrap:\s*wrap/.test(artistMetaRule[0]),
+            ".artist-meta must wrap in CSS");
+  assert.ok(artistMetaRule && !/overflow:\s*hidden/.test(artistMetaRule[0]),
+            ".artist-meta must never clip its controls");
+  const metaStart = out.indexOf('class="tree-actions artist-meta"');
+  const metaEnd = out.indexOf("NoChannel");
+  const metaChunk = out.slice(metaStart, metaEnd > metaStart ? metaEnd : undefined);
+  assert.ok(metaChunk.includes('class="chip"') &&
+            metaChunk.includes("chip force-chip") &&
+            metaChunk.includes("chip ignore-chip"),
+            "all artist actions live in uniform chips");
+  assert.ok(metaChunk.indexOf("platform-select") < metaChunk.indexOf("channel-pill"),
+            "the channel pill sits next to the platform selector");
+
+  /* Regression: the artist capsule had overflow:hidden, which clipped the
+     channel dropdown at the card boundary ("вырез в фоне"). */
+  assert.ok(!/class="tree-node" draggable="true"[^>]*overflow:\s*hidden/.test(out),
+            "the artist card must not clip its own dropdown");
+  const cardHeader = out.match(/<div class="tree-node-header[^>]*style="([^"]*)"/);
+  assert.ok(cardHeader && /border-radius:\s*8px 8px 0 0/.test(cardHeader[1]),
+            "the header keeps the card's top corners rounded without the clip");
+});
+
+check("onChannelEdit() opens the dropdown, onChannelAdd() saves channels", async () => {
+  const sb = makeContext("RU-Russian", { fetch: settingsFetch });
+  sb.__setConfig({ music_source: "zvuk", artists: [{ name: "Miraj" }] });
+  sb.__setArtists([{ name: "Miraj" }]);
+  sb.__setLibrary({ artists: [{ name: "Miraj", albums: [] }] });
+
+  sb.onChannelEdit("Miraj");
+  sb.renderLibraryTree("");
+  let out = sb.__els.libraryContainer.innerHTML;
+  assert.ok(out.includes("channel-pop"), "the dropdown must open on the chip");
+  assert.ok(out.includes("chanIn_"), "the dropdown has an input to add channels");
+
+  sb.onChannelEdit("Miraj");   // toggles closed
+  sb.renderLibraryTree("");
+  assert.ok(!sb.__els.libraryContainer.innerHTML.includes("channel-pop"),
+            "the second click closes the dropdown");
+
+  await sb.onChannelAdd("Miraj", MIRAJ_CH);
+  const arts = sb.__getArtists();
+  assert.deepStrictEqual(arts[0].youtube_channels, [MIRAJ_CH],
+                         "the added channel must land on the artist entry");
+
+  const sb2 = makeContext("RU-Russian", { fetch: settingsFetch });
+  sb2.__setConfig({ music_source: "zvuk", artists: [{ name: "Miraj" }] });
+  sb2.__setArtists([{ name: "Miraj" }]);
+  sb2.__setLibrary({ artists: [] });
+  await sb2.onChannelAdd("Miraj", "https://vimeo.com/1\nhttps://www.youtube.com/@ok");
+  assert.strictEqual(sb2.__getArtists()[0].youtube_channels, undefined,
+                     "a batch with a non-YouTube value is rejected whole, nothing saved");
+  await sb2.onChannelAdd("Miraj", "https://www.youtube.com/@ok");
+  assert.deepStrictEqual(sb2.__getArtists()[0].youtube_channels,
+                         ["https://www.youtube.com/@ok"],
+                         "a clean batch is saved");
+});
+
+check("onChannelRemove() deletes one channel; removing the last clears the zone", async () => {
+  const sb = makeContext("RU-Russian", { fetch: settingsFetch });
+  const ch2 = "https://www.youtube.com/@second";
+  sb.__setConfig({ music_source: "zvuk", artists: [{ name: "Miraj", youtube_channels: [MIRAJ_CH, ch2] }] });
+  sb.__setArtists([{ name: "Miraj", youtube_channels: [MIRAJ_CH, ch2] }]);
+  sb.__setLibrary({ artists: [{ name: "Miraj", albums: [] }] });
+
+  await sb.onChannelRemove("Miraj", MIRAJ_CH, null);
+  assert.deepStrictEqual(sb.__getArtists()[0].youtube_channels, [ch2],
+                         "only the removed channel disappears");
+
+  await sb.onChannelRemove("Miraj", ch2, null);
+  assert.deepStrictEqual(sb.__getArtists()[0].youtube_channels, [],
+                         "an empty list means the global search again");
+});
+
+check("folders with same-length Cyrillic names get unique accordion keys", () => {
+  const sb = makeContext("RU-Russian");
+  sb.__setConfig({ folders: ["Рок", "Поп"], artists: [] });
+  sb.__setLibrary({ artists: [
+    { name: "Band A", albums: [], genre_path: "Рок" },
+    { name: "Band B", albums: [], genre_path: "Поп" },
+  ] });
+
+  sb.renderLibraryTree("");
+  const out = sb.__els.libraryContainer.innerHTML;
+  assert.ok(out.includes("children_genre_"), "folders render accordion children");
+  // "Рок" and "Поп" both collapsed to "genre___" before — duplicate ids made
+  // every header toggle the first folder.
+  const keys = [...out.matchAll(/toggleNodeExpand\('(genre_[^']+)'\)/g)].map(m => m[1]);
+  assert.strictEqual(new Set(keys).size, keys.length,
+                     "every folder must have its own key: " + keys.join(", "));
+  const ids = [...out.matchAll(/id="children_(genre_[^"]+)"/g)].map(m => m[1]);
+  assert.strictEqual(new Set(ids).size, ids.length, "no duplicate children ids");
+});
+
+check("the channel dropdown lifts its column above the filter panels", () => {
+  const css = fs.readFileSync(path.join(__dirname, "..", "static", "style.css"), "utf8");
+  assert.ok(/\.col:has\(\.channel-pop\)[^{]*{[^}]*z-index:\s*70/.test(css),
+            ".col with an open dropdown must get a z-index boost");
+  assert.ok(/\.channel-pop\s*{[^}]*overflow-y:\s*auto/.test(css),
+            "the dropdown must never run off-screen");
+});
+
+/* ---------------- the 🎧 platform link ---------------- */
+console.log("\n— platform link follows the artist's source —");
+
+check("a config artist without a library card still shows in the tree", () => {
+  const sb = makeContext("RU-Russian");
+  sb.__setConfig({ music_source: "zvuk", artists: [{ name: "Ghost Artist", source: "auto" }] });
+  sb.__setArtists([{ name: "Ghost Artist", source: "auto" }]);
+  // The library only has another artist: "Ghost Artist" resolved nowhere yet.
+  sb.__setLibrary({ artists: [{ name: "Loaded One", albums: [] }] });
+
+  sb.renderLibraryTree("");
+  const out = sb.__els.libraryContainer.innerHTML;
+  assert.ok(out.includes("Ghost Artist"),
+            "a monitored artist must never be invisible");
+  assert.ok(out.includes("Карточка ещё не загружена"),
+            "the phantom card explains why it is empty");
+  assert.ok(out.includes("Loaded One"), "existing cards stay untouched");
+});
+
+check("returning focus to the search box re-runs the search", () => {
+  const sb = makeContext("RU-Russian");
+  const html = fs.readFileSync(path.join(__dirname, "..", "templates", "index.html"), "utf8");
+  assert.ok(/id="artistInput"[^>]*onfocus="onArtistFocus\(\)"/.test(html),
+            "the search box must re-search on focus");
+  sb.__els.artistInput.value = "miraj";
+  sb.onArtistFocus();
+  assert.ok(sb.__timers.length >= 1,
+            "focus with a non-empty query must schedule the search");
+  sb.__els.artistInput.value = "";
+  const before = sb.__timers.length;
+  sb.onArtistFocus();
+  assert.strictEqual(sb.__timers.length, before,
+            "an empty query must not trigger a search");
+});
+check("the listen link is built per monitoring platform, zvuk and yandex included", () => {
+  assert.ok(src.includes("PLATFORM_LINKS"),
+            "renderLibrary must define a per-platform link table");
+  assert.ok(src.includes("https://zvuk.com/artist/' + id"),
+            "zvuk artists must link to zvuk.com/artist/{id}");
+  assert.ok(src.includes("https://music.yandex.ru/artist/' + id"),
+            "yandex artists must link to music.yandex.ru/artist/{id}");
+  assert.ok(src.includes("https://open.spotify.com/artist/' + id"),
+            "spotify artists must link to open.spotify.com/artist/{id}");
+  assert.ok(src.includes("https://www.deezer.com/artist/' + id"),
+            "deezer artists must link to deezer.com/artist/{id}");
+  // The search order must start from the artist's own platform...
+  assert.ok(/\[selSource\]\.concat\(knownSources\.filter/.test(src),
+            "the artist's own platform must be tried first for the link");
+  // ...and the fallback must key off the source-specific id fields.
+  assert.ok(/idKey:\s*"zvuk_id"/.test(src) && /idKey:\s*"yandex_id"/.test(src),
+            "links must be built from source-specific ids");
+});
+
+check("populateForm() applies the router settings with sane defaults", () => {
+  const sb = makeContext("RU-Russian");
+  sb.__setConfig({ artists: [], blacklist: [],
+                   download_max_parallel: 2, download_delay_sec: 5 });
+  sb.populateForm();
+  assert.strictEqual(sb.__els.dlParallel.value, "2");
+  assert.strictEqual(sb.__els.dlDelay.value, "5");
+
+  const sb2 = makeContext("RU-Russian");
+  sb2.__setConfig({ artists: [], blacklist: [] });
+  sb2.populateForm();
+  assert.strictEqual(sb2.__els.dlParallel.value, "1", "default is one-by-one");
+  assert.strictEqual(sb2.__els.dlDelay.value, "3.5", "default spacing is 3.5 s");
+});
+
+check("saveSettings() sends the router keys and syncTileTexts() knows the tiles", () => {
+  assert.ok(src.includes("'dlParallel', 'dlDelay'"),
+            "syncTileTexts must refresh the router tile labels");
+  assert.ok(/download_max_parallel:\s*parseInt/.test(src),
+            "saveSettings must send download_max_parallel");
+  assert.ok(/download_delay_sec:\s*isNaN\(dldVal\)/.test(src),
+            "saveSettings must send download_delay_sec (0 must survive, not fall back)");
 });
 
 /* ---------------- target folder for newly added artists ---------------- */

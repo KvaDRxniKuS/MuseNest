@@ -1,0 +1,245 @@
+"""«Кнопка сканирования папки чинит всё, насколько возможно».
+
+repair_library_files applies the dedup rules (0.5.40/0.5.41) to an EXISTING
+library: same-named tracks are removed from the tree per artist, duplicate
+files on disk are deleted (the copy in the album the tree prefers wins,
+otherwise the newest), tracks.db rows are re-pointed at the kept files.
+"""
+import os
+import shutil
+import sys
+import tempfile
+import unittest
+from unittest import mock
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from core import library as lib_mod  # noqa: E402
+from core import config as cfg_mod  # noqa: E402
+from core import db as db_mod  # noqa: E402
+
+
+def _touch(path, mtime=None):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "wb") as f:
+        f.write(b"mp3")
+    if mtime:
+        os.utime(path, (mtime, mtime))
+    return path
+
+
+class RepairLibrary(unittest.TestCase):
+
+    def setUp(self):
+        self._lib_path = lib_mod._LIBRARY_PATH
+        lib_mod._LIBRARY_PATH = os.path.join(tempfile.mkdtemp(),
+                                             "library.json")
+        self._db = db_mod.DB_PATH
+        db_mod.DB_PATH = os.path.join(tempfile.mkdtemp(), "tracks.db")
+        db_mod.init()
+        self.dir = tempfile.mkdtemp()
+        self._load_cfg = cfg_mod.load_config
+        self._cfg = {"save_folder": self.dir,
+                     "artists": [{"name": "Артист", "genre_path": ""}]}
+        patcher = mock.patch.object(cfg_mod, "load_config",
+                                    return_value=dict(self._cfg))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def tearDown(self):
+        cfg_mod.load_config = self._load_cfg
+        shutil.rmtree(os.path.dirname(lib_mod._LIBRARY_PATH),
+                      ignore_errors=True)
+        lib_mod._LIBRARY_PATH = self._lib_path
+        db_mod.DB_PATH = self._db
+        shutil.rmtree(self.dir, ignore_errors=True)
+
+    def _seed_lib(self, lib):
+        lib_mod.save_library(lib)
+
+    def test_same_named_tracks_are_dropped_from_the_tree(self):
+        self._seed_lib({"artists": [{
+            "name": "Артист", "id": "a-1", "albums": [
+                {"id": "al-1", "name": "Wretched and Divine",
+                 "album_type": "album",
+                 "tracks": [{"id": "t-1", "name": "Song"},
+                            {"id": "t-2", "name": "Unique"}]},
+                {"id": "al-2", "name": "Ultimate Edition",
+                 "album_type": "album",
+                 "tracks": [{"id": "t-3", "name": "song"},
+                            {"id": "t-4", "name": "Shadows"}]},
+            ]}]})
+
+        res = lib_mod.repair_library_files(self._cfg)
+
+        self.assertEqual(res["tracks_deduped"], 1,
+                         "«song» normalizes to the same name as «Song»")
+        lib = lib_mod.load_library()
+        names = [t["name"] for alb in lib["artists"][0]["albums"]
+                 for t in alb["tracks"]]
+        self.assertEqual(sorted(n.lower() for n in names),
+                         ["shadows", "song", "unique"])
+
+    def test_duplicate_files_are_removed_and_db_repointed(self):
+        keep = _touch(os.path.join(self.dir, "Артист", "Original",
+                                   "Song.mp3"),
+                      mtime=1000000000)
+        dup = _touch(os.path.join(self.dir, "Артист", "Ultimate Edition",
+                                  "Song.mp3"),
+                     mtime=1000000500)   # newer — but the tree rules
+        db_mod.add_track("Артист", "Song", "sp-1", "vid00000001", dup,
+                         180000)
+        self._seed_lib({"artists": [{
+            "name": "Артист", "id": "a-1", "albums": [
+                {"id": "al-1", "name": "Original", "album_type": "album",
+                 "tracks": [{"id": "t-1", "name": "Song"}]},
+                {"id": "al-2", "name": "Ultimate Edition",
+                 "album_type": "album", "tracks": []},
+            ]}]})
+
+        res = lib_mod.repair_library_files(self._cfg)
+
+        self.assertEqual(res["files_deduped"], 1)
+        self.assertTrue(os.path.exists(keep))
+        self.assertFalse(os.path.exists(dup),
+                         "the copy in the album the tree prefers is kept")
+        row = db_mod.get_row_by_spotify_id("sp-1")
+        self.assertEqual(os.path.abspath(row["filepath"]),
+                         os.path.abspath(keep),
+                         "the db points at the kept file — no re-download")
+
+    def test_without_tree_preference_the_newest_file_wins(self):
+        old = _touch(os.path.join(self.dir, "Артист", "A", "Song.mp3"),
+                     mtime=1000000000)
+        new = _touch(os.path.join(self.dir, "Артист", "B", "Song.mp3"),
+                     mtime=1000000500)
+        self._seed_lib({"artists": []})
+
+        res = lib_mod.repair_library_files(self._cfg)
+
+        self.assertEqual(res["files_deduped"], 1)
+        self.assertTrue(os.path.exists(new))
+        self.assertFalse(os.path.exists(old))
+
+    def test_non_duplicates_are_untouched(self):
+        a = _touch(os.path.join(self.dir, "Артист", "Album", "Song.mp3"))
+        b = _touch(os.path.join(self.dir, "Артист", "Album", "Other.mp3"))
+        c = _touch(os.path.join(self.dir, "Другой", "Song.mp3"))
+        self._seed_lib({"artists": []})
+
+        lib_mod.repair_library_files(self._cfg)
+
+        for p in (a, b, c):
+            self.assertTrue(os.path.exists(p))
+
+    def test_empty_album_folder_left_by_dedup_is_pruned(self):
+        _touch(os.path.join(self.dir, "Артист", "Original", "Song.mp3"),
+               mtime=1000000000)
+        _touch(os.path.join(self.dir, "Артист", "Ultimate Edition",
+                            "Song.mp3"), mtime=1000000500)
+        self._seed_lib({"artists": [{
+            "name": "Артист", "id": "a-1", "albums": [
+                {"id": "al-1", "name": "Original", "album_type": "album",
+                 "tracks": [{"id": "t-1", "name": "Song"}]}]}]})
+
+        lib_mod.repair_library_files(self._cfg)
+
+        self.assertFalse(os.path.exists(os.path.join(
+            self.dir, "Артист", "Ultimate Edition")),
+            "an album folder emptied by the dedup is pruned")
+        self.assertTrue(os.path.exists(os.path.join(
+            self.dir, "Артист", "Original")))
+
+
+class StopListCleanup(unittest.TestCase):
+
+    def setUp(self):
+        self._lib_path = lib_mod._LIBRARY_PATH
+        lib_mod._LIBRARY_PATH = os.path.join(tempfile.mkdtemp(),
+                                             "library.json")
+        lib_mod.save_library({"artists": []})
+        self._db = db_mod.DB_PATH
+        db_mod.DB_PATH = os.path.join(tempfile.mkdtemp(), "tracks.db")
+        db_mod.init()
+        self.dir = tempfile.mkdtemp()
+        self._load_cfg = cfg_mod.load_config
+        self._cfg = {"save_folder": self.dir,
+                     "artists": [{"name": "Airfox", "genre_path": ""}]}
+        patcher = mock.patch.object(cfg_mod, "load_config",
+                                    return_value=dict(self._cfg))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def tearDown(self):
+        cfg_mod.load_config = self._load_cfg
+        shutil.rmtree(os.path.dirname(lib_mod._LIBRARY_PATH),
+                      ignore_errors=True)
+        lib_mod._LIBRARY_PATH = self._lib_path
+        db_mod.DB_PATH = self._db
+        shutil.rmtree(self.dir, ignore_errors=True)
+
+    def _seed(self, track_name, blacklist):
+        self._cfg["blacklist"] = blacklist
+        f = _touch(os.path.join(self.dir, "Airfox", "alb", "Song.mp3"),
+                   mtime=1000000000)
+        db_mod.add_track("Airfox", track_name, "sp-9", "vid00000009", f,
+                         180000)
+        return f
+
+    def test_a_blacklisted_downloaded_track_is_deleted_with_its_row(self):
+        f = self._seed("ARMAS BRANCAS (SLOWED)", ["slowed"])
+
+        res = lib_mod.repair_library_files(self._cfg)
+
+        self.assertFalse(os.path.exists(f),
+                         "the file a stop list would refuse is gone")
+        self.assertEqual(res["blacklist_deleted"], 1)
+        self.assertIsNone(db_mod.get_row_by_spotify_id("sp-9"),
+                          "the row is gone: a clean version may be "
+                          "re-downloaded later")
+        self.assertFalse(os.path.exists(os.path.join(self.dir, "Airfox",
+                                                     "alb")),
+                         "the emptied album folder is pruned")
+
+    def test_a_karaoke_variant_is_deleted_without_any_blacklist(self):
+        self._cfg["blacklist"] = []
+        f = self._seed("Song (Karaoke Version)", [])
+
+        res = lib_mod.repair_library_files(self._cfg)
+
+        self.assertFalse(os.path.exists(f))
+        self.assertEqual(res["blacklist_deleted"], 1)
+        self.assertIsNone(db_mod.get_row_by_spotify_id("sp-9"))
+
+    def test_a_clean_track_survives(self):
+        f = self._seed("ARMAS BRANCAS", ["slowed"])
+
+        res = lib_mod.repair_library_files(self._cfg)
+
+        self.assertTrue(os.path.exists(f))
+        self.assertEqual(res["blacklist_deleted"], 0)
+        self.assertIsNotNone(db_mod.get_row_by_spotify_id("sp-9"))
+
+    def test_a_song_named_like_the_stop_word_survives(self):
+        # «Минус» is the song's OWN name (no qualifier brackets): a name
+        # match on the base song is not a variant.
+        f = self._seed("Минус", [])
+
+        res = lib_mod.repair_library_files(self._cfg)
+
+        self.assertTrue(os.path.exists(f))
+        self.assertEqual(res["blacklist_deleted"], 0)
+
+    def test_a_missing_file_still_cleans_the_row(self):
+        self._cfg["blacklist"] = ["slowed"]
+        db_mod.add_track("Airfox", "Song (SLOWED)", "sp-10", "vid0000001",
+                         os.path.join(self.dir, "gone.mp3"), 180000)
+
+        res = lib_mod.repair_library_files(self._cfg)
+
+        self.assertEqual(res["blacklist_deleted"], 1)
+        self.assertIsNone(db_mod.get_row_by_spotify_id("sp-10"))
+
+
+if __name__ == "__main__":
+    unittest.main()

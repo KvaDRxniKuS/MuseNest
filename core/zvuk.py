@@ -14,8 +14,13 @@ import subprocess
 import tempfile
 import shutil
 import re
+import time
+import random
+import threading
 
 import requests
+
+from . import status
 
 _UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
        "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
@@ -44,6 +49,140 @@ _QUALITY_MAP = {
 
 
 _UNSET = object()  # sentinel: "let _effective_token() decide"
+
+
+# ---------------------------------------------------------------------------
+# Pacing / anti-bot gate.
+#
+# Zvuk's anti-bot answers HTTP 418 (occasionally 429) when too many requests
+# arrive from one address in a burst — exactly what the parallel download
+# workers did to anonymous /track/stream calls: some tracks got their stream,
+# others got a teapot. Every direct call to zvuk.com now takes a slot on a
+# global pacing timeline (minimum spacing + jitter); waiters sleep *outside*
+# the gate lock, so parallel workers wait simultaneously, not in a queue of
+# held locks.
+# ---------------------------------------------------------------------------
+
+STREAM_DELAY_SEC = 1.5     # minimum spacing between zvuk.com API requests
+_RETRYABLE_STATUSES = (418, 429)
+_STREAM_TRIES = 3          # 1 initial + 2 retries on 418/429
+
+
+class _PacingGate:
+    """Hands out unique, strictly increasing start moments on one timeline."""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._next_free = 0.0
+
+    def reserve(self, interval, jitter=(0.1, 0.6)):
+        with self._lock:
+            start = max(time.time(), self._next_free)
+            start += random.uniform(*jitter)
+            self._next_free = start + max(0.0, interval)
+        return start
+
+
+_STREAM_GATE = _PacingGate()
+
+
+# Global anti-bot cool-down: 418/429 from Zvuk means the *address* is
+# temporarily blocked — retrying immediately (and from parallel workers!)
+# only extends the block. When any request sees 418/429, every zvuk.com
+# caller waits out a shared cool-down (escalating 15s -> 30s -> 60s) before
+# the next attempt. A successful request resets the escalation.
+_ANTIBOT_LOCK = threading.Lock()
+_ANTIBOT = {"until": 0.0, "hits": 0, "ok": 0}
+_ANTIBOT_STEPS = (15.0, 30.0, 60.0)
+
+# Adaptive spacing: every antibot hit steps the interval up by 3 s
+# (3, 6, 9, ...), ten clean requests in a row step it back down by 3 s,
+# floor at the base. Ceiling per user report: at a 60 s interval Zvuk keeps
+# serving downloads fine — no reason to go higher.
+_STREAM_DELAY_MAX = 60.0
+_ADAPTIVE_DELAY_SEC = None   # None -> use the base STREAM_DELAY_SEC
+
+
+def _register_antibot_hit():
+    """Start/extend the global cool-down and step the request spacing up.
+
+    Returns the cool-down duration. The escalation decays after 5 quiet
+    minutes — a fresh episode tomorrow starts at the shortest step, not
+    where the last one left off. The spacing grows LINEARLY, +3 s per hit
+    (3, 6, 9, ... capped at 60 s: at that interval Zvuk keeps serving
+    downloads) — background downloading must not stall on an exponential.
+    Ten clean requests in a row step it back down by 3 s, to the base.
+    """
+    global _ADAPTIVE_DELAY_SEC
+    with _ANTIBOT_LOCK:
+        now = time.time()
+        if now - _ANTIBOT.get("last", 0.0) > 300.0:
+            _ANTIBOT["hits"] = 0
+        step = _ANTIBOT_STEPS[min(_ANTIBOT["hits"], len(_ANTIBOT_STEPS) - 1)]
+        _ANTIBOT["until"] = now + step
+        _ANTIBOT["hits"] += 1
+        _ANTIBOT["last"] = now
+        _ANTIBOT["ok"] = 0
+        _ADAPTIVE_DELAY_SEC = max(
+            STREAM_DELAY_SEC,
+            min(_STREAM_DELAY_MAX, 3.0 * _ANTIBOT["hits"]))
+        return step
+
+
+def _mark_pacing_ok():
+    """A served request: count it; ten in a row step the spacing down 3 s."""
+    global _ADAPTIVE_DELAY_SEC
+    with _ANTIBOT_LOCK:
+        _ANTIBOT["ok"] = _ANTIBOT.get("ok", 0) + 1
+        if _ADAPTIVE_DELAY_SEC is not None and _ANTIBOT["ok"] >= 10:
+            _ADAPTIVE_DELAY_SEC = max(STREAM_DELAY_SEC,
+                                      _ADAPTIVE_DELAY_SEC - 3.0)
+            _ANTIBOT["ok"] = 0
+
+
+def _current_pacing_delay():
+    """The spacing zvuk.com requests currently keep (base, adaptive or cap)."""
+    with _ANTIBOT_LOCK:
+        return (_ADAPTIVE_DELAY_SEC if _ADAPTIVE_DELAY_SEC is not None
+                else STREAM_DELAY_SEC)
+
+
+def _antibot_reset():
+    with _ANTIBOT_LOCK:
+        _ANTIBOT["hits"] = 0
+        _ANTIBOT["until"] = 0.0
+
+
+def _antibot_wait():
+    """Wait out the shared cool-down (no-op when nobody was blocked)."""
+    while True:
+        with _ANTIBOT_LOCK:
+            remaining = _ANTIBOT["until"] - time.time()
+        if remaining <= 0:
+            return
+        time.sleep(min(remaining, 2.0))
+
+
+def set_stream_pacing(delay):
+    """Tune the BASE spacing between zvuk.com API requests (seconds).
+
+    Resets the adaptive interval: 418/429 episodes grow it from this base
+    up to :data:`_STREAM_DELAY_MAX`.
+    """
+    global STREAM_DELAY_SEC, _ADAPTIVE_DELAY_SEC
+    STREAM_DELAY_SEC = max(0.0, float(delay))
+    _ADAPTIVE_DELAY_SEC = None
+    with _ANTIBOT_LOCK:
+        _ANTIBOT["ok"] = 0
+
+
+def _wait_pacing_slot():
+    """Sleep until this caller's slot, then wait out any anti-bot cool-down."""
+    start = _STREAM_GATE.reserve(_current_pacing_delay())
+    pause = start - time.time()
+    if pause > 0:
+        time.sleep(pause)
+    _antibot_wait()
 
 
 class ZvukStreamError(RuntimeError):
@@ -169,6 +308,7 @@ class ZvukSource:
         if self._anon_token is None:
             try:
                 # Anonymous profile fetch MUST NOT require a token (no recursion).
+                _wait_pacing_slot()
                 r = requests.get(
                     TINY_URL + "/profile", headers=dict(_DEFAULT_HEADERS),
                     timeout=8, proxies=self._proxies(),
@@ -206,11 +346,15 @@ class ZvukSource:
         tok = self._effective_token() if token is _UNSET else token
         if tok:
             headers["X-Auth-Token"] = tok
+        _wait_pacing_slot()
         r = requests.get(
             TINY_URL + path, params=params, headers=headers,
             timeout=8, proxies=self._proxies(),
         )
+        if r.status_code in _RETRYABLE_STATUSES:
+            _register_antibot_hit()
         r.raise_for_status()
+        _mark_pacing_ok()
         return r.json()
 
     def anonymous_token(self):
@@ -227,11 +371,13 @@ class ZvukSource:
         if not cli:
             return []
         try:
+            _wait_pacing_slot()
             res = cli.search(
                 q, limit=max(1, min(int(limit or 8), 20)),
                 tracks=False, releases=False, playlists=False,
                 podcasts=False, episodes=False, profiles=False, books=False,
             )
+            _mark_pacing_ok()
             artists = getattr(res, "artists", None) or {}
             items = getattr(artists, "items", None) or []
             out = []
@@ -253,7 +399,9 @@ class ZvukSource:
         if not cli:
             return {"id": str(artist_id), "name": str(artist_id)}
         try:
+            _wait_pacing_slot()
             a = cli.get_artist(artist_id)
+            _mark_pacing_ok()
             return {
                 "id": str(getattr(a, "id", artist_id) or artist_id),
                 "name": getattr(a, "title", None) or getattr(a, "name", None) or str(artist_id),
@@ -266,11 +414,13 @@ class ZvukSource:
         if not cli:
             return []
         try:
+            _wait_pacing_slot()
             a = cli.get_artist(
                 str(artist_id).replace("zvuk-", ""),
                 with_releases=True,
                 releases_limit=max(1, min(int(limit or 99999), 100)),
             )
+            _mark_pacing_ok()
             releases = getattr(a, "releases", None) or []
             out = []
             for r in releases:
@@ -299,7 +449,9 @@ class ZvukSource:
         if not cli:
             return []
         try:
+            _wait_pacing_slot()
             rel = cli.get_release(str(album_id).replace("zvuk-", ""))
+            _mark_pacing_ok()
             tracks = getattr(rel, "tracks", None) or []
             out = []
             for t in tracks:
@@ -325,9 +477,13 @@ class ZvukSource:
     # ---------- direct stream / download ----------
 
     def _try_stream(self, tid, quality, token=None, use_token="effective"):
-        """One attempt at /track/stream. Returns ``(url_or_None, attempt_dict)``.
+        """One paced attempt at /track/stream. Returns ``(url_or_None, attempt)``.
 
         Never raises — the caller decides what to try next and what to report.
+        The request waits for its slot on the global pacing timeline, and a
+        418/429 (anti-bot rate limit) is retried after a growing pause — those
+        refusals are usually transient, and a retried anonymous request is
+        served normally.
         """
         headers = dict(_DEFAULT_HEADERS)
         if use_token == "effective":
@@ -343,29 +499,43 @@ class ZvukSource:
             headers["X-Auth-Token"] = tok
 
         attempt = {"quality": quality, "token": tok_kind, "url": None,
-                   "status": None, "error": None}
-        try:
-            r = requests.get(
-                TINY_URL + "/track/stream", params={"id": tid, "quality": quality},
-                headers=headers, timeout=8, proxies=self._proxies(),
-            )
-            r.raise_for_status()
-            j = r.json() or {}
-            url = j.get("stream")
-            if url:
-                attempt["url"] = url
-                # The raw token is returned separately on purpose: it must never
-                # end up in `attempt`, which is logged on failure.
-                return url, attempt, tok
-            # 200 but no stream field — report the payload so it is diagnosable.
-            attempt["status"] = r.status_code
-            attempt["error"] = "в ответе нет поля 'stream': %s" % (" ".join(str(j).split())[:160])
-            return None, attempt, tok
-        except Exception as e:
-            d = _http_detail(e)
-            attempt["status"] = d["status"]
-            attempt["error"] = d["error"]
-            return None, attempt, tok
+                   "status": None, "error": None, "retries": 0}
+        for try_no in range(_STREAM_TRIES):
+            _wait_pacing_slot()
+            try:
+                r = requests.get(
+                    TINY_URL + "/track/stream", params={"id": tid, "quality": quality},
+                    headers=headers, timeout=8, proxies=self._proxies(),
+                )
+                if (r.status_code in _RETRYABLE_STATUSES
+                        and try_no < _STREAM_TRIES - 1):
+                    attempt["retries"] += 1
+                    attempt["status"] = r.status_code
+                    attempt["error"] = "антибот-ограничение (HTTP %d), глобальная пауза и повтор" % r.status_code
+                    step = _register_antibot_hit()
+                    status.log.info("⏳ Антибот Zvuk: пауза %d с перед повтором "
+                                    "(блок действует на все запросы)", int(step))
+                    continue
+                r.raise_for_status()
+                j = r.json() or {}
+                url = j.get("stream")
+                if url:
+                    attempt["url"] = url
+                    _antibot_reset()
+                    _mark_pacing_ok()   # a served request ends the cool-down escalation
+                    # The raw token is returned separately on purpose: it must never
+                    # end up in `attempt`, which is logged on failure.
+                    return url, attempt, tok
+                # 200 but no stream field — report the payload so it is diagnosable.
+                attempt["status"] = r.status_code
+                attempt["error"] = "в ответе нет поля 'stream': %s" % (" ".join(str(j).split())[:160])
+                return None, attempt, tok
+            except Exception as e:
+                d = _http_detail(e)
+                attempt["status"] = d["status"]
+                attempt["error"] = d["error"]
+                return None, attempt, tok
+        return None, attempt, tok
 
     def resolve_stream(self, track_id, quality="high"):
         """Return ``(stream_url, used_quality)`` for a track.
@@ -442,6 +612,17 @@ class ZvukSource:
                     "трек не отдаётся. Добавьте токен: войдите на zvuk.com, "
                     "откройте https://zvuk.com/api/tiny/profile, скопируйте "
                     "значение после \"token\": и вставьте в поле «Zvuk токен».")
+        elif 418 in statuses or 429 in statuses:
+            # Zvuk's anti-bot answers 418 (sometimes 429) to anonymous
+            # requests arriving in bursts. The code already retries with
+            # pauses; reaching this message means even the retries were
+            # refused, so the honest advice is "wait or add a token".
+            head = ("Zvuk ограничил поток (HTTP %s) — сработала антибот-защита "
+                    "после нескольких запросов подряд. Автоповторы с паузами "
+                    "не помогли: подождите пару минут, снизьте число потоков "
+                    "или добавьте токен Zvuk в настройках."
+                    % ("429" if 429 in statuses else "418"))
+            return "%s Пробовал: %s. %s" % (head, _describe_attempts(attempts), token_part)
         elif 403 in statuses and not self._token:
             # No subscription to blame: there is no token at all, so the only
             # actionable fix is to add one.

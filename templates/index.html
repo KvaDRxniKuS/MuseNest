@@ -7,13 +7,13 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;800&family=JetBrains+Mono:wght@400;700&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="/static/style.css?v=0.5.4">
+<link rel="stylesheet" href="/static/style.css?v=0.5.50">
 </head>
 <body>
 <div class="container">
   <header style="display: flex; justify-content: space-between; align-items: flex-start; flex-wrap: wrap; gap: 1rem;">
     <div style="flex: 1; min-width: 300px;">
-      <h1 id="appTitle">🎵 MuseNest <span id="appVersion" class="version-badge" title="Версия приложения" style="vertical-align: middle; font-size: 0.6em; font-weight: 600;">v—</span></h1>
+      <h1><span id="appTitle">🎵 MuseNest</span> <span id="appVersion" class="version-badge" title="Версия приложения" style="vertical-align: middle; font-size: 0.6em; font-weight: 600;">v{{ app_version or "—" }}</span></h1>
       <p id="appSubtitle">Мониторинг артистов (Deezer + Spotify + MusicBrainz) → умный подбор на YouTube → локальная загрузка в mp3.</p>
     </div>
     <div style="display: flex; align-items: center; gap: 0.5rem; margin-top: 0.2rem;">
@@ -118,6 +118,10 @@
         <input id="proxyUrl" type="text" placeholder="socks5://127.0.0.1:1080 или http://proxy:8080">
       </div>
       <div class="field">
+        <label for="ytProxyUrl" id="ytProxyUrlLabel">Прокси только для YouTube (напр. WARP: socks5://127.0.0.1:40000)</label>
+        <input id="ytProxyUrl" type="text" placeholder="socks5://127.0.0.1:40000 (warp-cli mode proxy)">
+      </div>
+      <div class="field">
         <label for="saveFolder" id="saveFolderLabel">Папка сохранения</label>
         <div style="display:flex;gap:0.5rem;">
           <input id="saveFolder" type="text" placeholder="downloads" style="flex:1;min-width:0;">
@@ -204,6 +208,38 @@
             <option value="8" id="thr_8">8 потоков (высокий риск!)</option>
           </select>
         </div>
+
+        <!-- YouTube router: parallel downloads tile -->
+        <div class="field setting-tile" style="position: relative; background: rgba(255, 255, 255, 0.02); border: 1px solid rgba(255, 255, 255, 0.06); border-radius: 8px; padding: 10px 12px; transition: border-color 0.2s, background-color 0.2s; min-height: 52px; display: flex; flex-direction: column; justify-content: center;" onmouseover="this.style.borderColor='rgba(29, 185, 84, 0.3)'; this.style.backgroundColor='rgba(255, 255, 255, 0.04)'" onmouseout="this.style.borderColor='rgba(255, 255, 255, 0.06)'; this.style.backgroundColor='rgba(255, 255, 255, 0.02)'">
+          <label for="dlParallel" id="dlParallelLabel" style="font-size: 0.68rem; text-transform: uppercase; letter-spacing: 0.5px; color: var(--text-muted); font-weight: 600; margin-bottom: 2px; pointer-events: none; z-index: 1;">Загрузок одновременно</label>
+          <div style="font-size: 0.85rem; font-weight: 500; color: var(--text); pointer-events: none; display: flex; align-items: center; justify-content: space-between; width: 100%; z-index: 1;">
+            <span id="txt_dlParallel">—</span>
+            <span style="font-size: 0.65rem; color: var(--text-muted);">▼</span>
+          </div>
+          <select id="dlParallel" onchange="syncTileTexts()" style="position: absolute; top: 0; left: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; z-index: 2;">
+            <option value="1" id="dlp_1">1 — по очереди (безопасно)</option>
+            <option value="2" id="dlp_2">2 — частично параллельно</option>
+            <option value="3" id="dlp_3">3 (риск блокировки)</option>
+            <option value="4" id="dlp_4">4 (высокий риск!)</option>
+          </select>
+        </div>
+
+        <!-- YouTube router: spacing tile -->
+        <div class="field setting-tile" style="position: relative; background: rgba(255, 255, 255, 0.02); border: 1px solid rgba(255, 255, 255, 0.06); border-radius: 8px; padding: 10px 12px; transition: border-color 0.2s, background-color 0.2s; min-height: 52px; display: flex; flex-direction: column; justify-content: center;" onmouseover="this.style.borderColor='rgba(29, 185, 84, 0.3)'; this.style.backgroundColor='rgba(255, 255, 255, 0.04)'" onmouseout="this.style.borderColor='rgba(255, 255, 255, 0.06)'; this.style.backgroundColor='rgba(255, 255, 255, 0.02)'">
+          <label for="dlDelay" id="dlDelayLabel" style="font-size: 0.68rem; text-transform: uppercase; letter-spacing: 0.5px; color: var(--text-muted); font-weight: 600; margin-bottom: 2px; pointer-events: none; z-index: 1;">Пауза между загрузками</label>
+          <div style="font-size: 0.85rem; font-weight: 500; color: var(--text); pointer-events: none; display: flex; align-items: center; justify-content: space-between; width: 100%; z-index: 1;">
+            <span id="txt_dlDelay">—</span>
+            <span style="font-size: 0.65rem; color: var(--text-muted);">▼</span>
+          </div>
+          <select id="dlDelay" onchange="syncTileTexts()" style="position: absolute; top: 0; left: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; z-index: 2;">
+            <option value="0" id="dld_0">без паузы (риск блокировки!)</option>
+            <option value="2" id="dld_2">2 секунды</option>
+            <option value="3.5" id="dld_3_5">3.5 секунды (рекомендуется)</option>
+            <option value="5" id="dld_5">5 секунд</option>
+            <option value="8" id="dld_8">8 секунд (консервативно)</option>
+            <option value="12" id="dld_12">12 секунд (осторожно)</option>
+          </select>
+        </div>
       </div>
       <label class="check"><input id="monitorEnabled" type="checkbox"> <span id="monitorEnabledLabel">Мониторинг включён (фон)</span></label>
       <label class="check"><input id="fallback" type="checkbox"> <span id="fallbackLabel">Брать ближайший, если нет точного совпадения</span></label>
@@ -212,6 +248,7 @@
         <button id="saveBtn" class="btn" onclick="saveSettings()">💾 Сохранить</button>
         <button id="testBtn" class="btn btn-secondary" onclick="testSpotify()">🔌 Проверить API</button>
         <button id="ytCheckBtn" class="btn btn-secondary" onclick="checkDownloader()" title="Проверить доступность загрузчика YouTube (yt-dlp + ffmpeg)">▶️ Проверить загрузчик</button>
+        <button id="updateNowBtn" class="btn btn-secondary" onclick="forceUpdate()" title="Проверить обновление прямо сейчас: скачать новую версию с ветки и перезапустить с сохранением состояния">⬆️ Обновить сейчас</button>
         <span id="saveMsg" class="msg"></span>
       </div>
 
@@ -235,9 +272,13 @@
       </div>
       <div class="add-wrap">
         <div style="display:flex;gap:0.5rem;">
-          <input id="artistInput" type="text" autocomplete="off" placeholder="Имя, ссылка или ID артиста…" style="flex:1;min-width:0;" oninput="onArtistInput()" onkeydown="if(event.key==='Enter')addArtist()">
+          <input id="artistInput" type="text" autocomplete="off" placeholder="Имя, ссылка или ID артиста…" style="flex:1;min-width:0;" oninput="onArtistInput()" onfocus="onArtistFocus()" onkeydown="if(event.key==='Enter')addArtist()">
           <button id="addArtistBtn" class="btn btn-small" onclick="addArtist()">+</button>
           <button id="addFolderBtn" class="btn btn-small btn-secondary" onclick="addEmptyFolder()" title="Создать пустую папку/жанр" style="padding: 0.2rem 0.5rem; font-size: 0.8rem; font-weight: bold;">📁+</button>
+        </div>
+        <div style="display:flex;gap:0.5rem;margin-top:0.35rem;">
+          <input id="ytLinkInput" type="text" autocomplete="off" placeholder="🔗 YouTube-ссылка на артиста (канал или видео) — необязательно" style="flex:1;min-width:0;font-size:0.78rem;padding:0.25rem 0.5rem;" onkeydown="if(event.key==='Enter')addArtist()">
+        </div>
         </div>
         <div style="display:flex;gap:0.4rem;align-items:center;margin-top:0.35rem;">
           <span id="targetFolderLabel" style="font-size:0.72rem;color:var(--text-muted);white-space:nowrap;">📁 Папка:</span>
@@ -292,7 +333,7 @@
   </div>
 </div>
 
-<script src="/static/app.js?v=0.5.4"></script>
+<script src="/static/app.js?v=0.5.50"></script>
 </body>
 </html>
 

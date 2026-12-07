@@ -35,6 +35,28 @@ function esc(s) {
   }[c]));
 }
 
+/* Unified inline icon set — one stroke style, one size, colored by the
+   current text color (currentColor), so every control looks coherent. */
+const _ICON_PATHS = {
+  users: '<path d="M17 21v-2a4 4 0 0 0-4-4H7a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/>',
+  folder: '<path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/>',
+  globe: '<circle cx="12" cy="12" r="10"/><path d="M2 12h20"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/>',
+  tv: '<rect x="2" y="7" width="20" height="13" rx="2"/><path d="M17 2l-5 5-5-5"/>',
+  download: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="M7 10l5 5 5-5"/><path d="M12 15V3"/>',
+  headphones: '<path d="M3 18v-6a9 9 0 0 1 18 0v6"/><path d="M21 19a2 2 0 0 1-2 2h-1a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2h3v3zM3 19a2 2 0 0 0 2 2h1a2 2 0 0 0 2-2v-3a2 2 0 0 0-2-2H3v3z"/>',
+  bolt: '<path d="M13 2L3 14h9l-1 8 10-12h-9l1-8z"/>',
+  ban: '<circle cx="12" cy="12" r="10"/><path d="M4.93 4.93l14.14 14.14"/>',
+  warn: '<path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><path d="M12 9v4"/><path d="M12 17h.01"/>',
+  plus: '<path d="M12 5v14"/><path d="M5 12h14"/>',
+  x: '<path d="M18 6L6 18"/><path d="M6 6l12 12"/>',
+};
+
+function ico(name) {
+  return '<svg class="ico" viewBox="0 0 24 24" width="13" height="13" fill="none" ' +
+    'stroke="currentColor" stroke-width="2" stroke-linecap="round" ' +
+    'stroke-linejoin="round" aria-hidden="true">' + (_ICON_PATHS[name] || "") + '</svg>';
+}
+
 function fmtBytes(b) {
   if (b === null || b === undefined || isNaN(Number(b))) return "";
   const u = ["B", "KB", "MB", "GB"];
@@ -127,12 +149,21 @@ async function changeLanguage() {
 
 function applyLanguage() {
   const dict = loadedTranslations || {};
+  // Server-baked values that must never come from a translation dict:
+  // the version badge (a dict key «appVersion» would blank it otherwise).
+  const nonTranslatable = new Set(["appVersion"]);
   
   for (const id in dict) {
+    if (nonTranslatable.has(id)) continue;
     const el = document.getElementById(id);
     if (el) {
       if (el.tagName === "INPUT") {
         el.placeholder = dict[id];
+      } else if (el.children && el.children.length > 0) {
+        // Containers must keep their children: a textContent assignment
+        // would destroy nested elements (the h1 used to swallow the
+        // version badge this way).
+        continue;
       } else {
         el.textContent = dict[id];
       }
@@ -262,8 +293,10 @@ function applySourceVisibility() {
 
 function populateForm() {
   const verEl = document.getElementById("appVersion");
-  if (verEl) {
-    verEl.textContent = config.app_version ? "v" + config.app_version : "";
+  if (verEl && config.app_version) {
+    // Never CLEAR the badge: the server bakes the version into the HTML,
+    // a response without app_version must not blank it out.
+    verEl.textContent = "v" + config.app_version;
   }
   document.getElementById("clientId").value = config.spotify_client_id || "";
   document.getElementById("clientSecret").value = config.spotify_client_secret || "";
@@ -273,6 +306,10 @@ function populateForm() {
   document.getElementById("tolerance").value = config.duration_tolerance_sec || 15;
   document.getElementById("maxAlbums").value = config.max_albums_per_artist || 99999;
   document.getElementById("threads").value = config.download_threads || 4;
+  const dlpEl = document.getElementById("dlParallel");
+  if (dlpEl) dlpEl.value = String(config.download_max_parallel || 1);
+  const dldEl = document.getElementById("dlDelay");
+  if (dldEl) dldEl.value = String(config.download_delay_sec != null ? config.download_delay_sec : 3.5);
   const msEl = document.getElementById("musicSource");
   if (msEl) msEl.value = config.music_source || "deezer";
   const dlEl = document.getElementById("downloader");
@@ -283,6 +320,8 @@ function populateForm() {
   if (ytcEl) ytcEl.value = config.youtube_cookie_browser || "";
   const prxEl = document.getElementById("proxyUrl");
   if (prxEl) prxEl.value = config.proxy || "";
+  const ytPrxEl = document.getElementById("ytProxyUrl");
+  if (ytPrxEl) ytPrxEl.value = config.youtube_proxy || "";
   const zvukEl = document.getElementById("zvukToken");
   if (zvukEl) zvukEl.value = config.zvuk_token || "";
   const yaTokEl = document.getElementById("yandexToken");
@@ -302,7 +341,7 @@ function populateForm() {
 }
 
 function syncTileTexts() {
-  ['interval', 'tolerance', 'maxAlbums', 'threads'].forEach(id => {
+  ['interval', 'tolerance', 'maxAlbums', 'threads', 'dlParallel', 'dlDelay'].forEach(id => {
     const sel = document.getElementById(id);
     const txt = document.getElementById('txt_' + id);
     if (sel && txt) {
@@ -312,6 +351,7 @@ function syncTileTexts() {
 }
 
 async function saveSettings() {
+  const dldVal = parseFloat((document.getElementById("dlDelay") || {}).value);
   const data = {
     spotify_client_id: document.getElementById("clientId").value.trim(),
     spotify_client_secret: document.getElementById("clientSecret").value.trim(),
@@ -321,10 +361,13 @@ async function saveSettings() {
     duration_tolerance_sec: parseInt(document.getElementById("tolerance").value) || 15,
     max_albums_per_artist: parseInt(document.getElementById("maxAlbums").value) || 99999,
     download_threads: parseInt(document.getElementById("threads").value) || 4,
+    download_max_parallel: parseInt((document.getElementById("dlParallel") || {}).value) || 1,
+    download_delay_sec: isNaN(dldVal) ? 3.5 : dldVal,
     monitor_enabled: document.getElementById("monitorEnabled").checked,
     fallback_to_closest: document.getElementById("fallback").checked,
     youtube_cookie_browser: (document.getElementById("ytCookieBrowser") || {}).value || "",
     proxy: (document.getElementById("proxyUrl") || {}).value || "",
+    youtube_proxy: (document.getElementById("ytProxyUrl") || {}).value || "",
     zvuk_token: (document.getElementById("zvukToken") || {}).value || "",
     yandex_token: (document.getElementById("yandexToken") || {}).value || "",
     music_source: (document.getElementById("musicSource") || {}).value || config.music_source || "deezer",
@@ -432,6 +475,84 @@ async function checkLibraryFiles() {
     if (btn) { btn.textContent = oldText; btn.disabled = false; }
     hideLibStatus();
   }
+}
+
+/* ------------------------- Force update (UI) ------------------------
+ * Runs the updater immediately: a new version is downloaded, applied and
+ * the app restarts (state preserved); the page waits for the server to
+ * come back and reloads with the new build. A force re-apply of the same
+ * version repairs the app files from the branch. */
+
+function _resetUpdateBtn() {
+  const btn = document.getElementById("updateNowBtn");
+  if (btn) {
+    btn.disabled = false;
+    btn.textContent = currentLang.startsWith("RU")
+      ? "⬆️ Обновить сейчас" : "⬆️ Update now";
+  }
+}
+
+function _waitServerBack() {
+  // The updater replaced the process: poll until the app answers again,
+  // then reload so the new ?v= assets are picked up.
+  fetch("/api/status", {cache: "no-store"})
+    .then(() => setTimeout(() => location.reload(), 1500))
+    .catch(() => setTimeout(_waitServerBack, 2000));
+}
+
+function pollUpdateState() {
+  fetch("/api/update/state")
+    .then(r => r.json())
+    .then(st => {
+      if (st.running) {
+        setTimeout(pollUpdateState, 1500);
+        return;
+      }
+      const res = st.result || {};
+      if (res.action === "updated") {
+        showLibStatus(currentLang.startsWith("RU")
+          ? `✅ Обновление применено (v${res.version}) — перезапуск...`
+          : `✅ Update applied (v${res.version}) — restarting...`);
+        _waitServerBack();
+      } else if (res.action === "up_to_date") {
+        _resetUpdateBtn();
+        showLibStatus(currentLang.startsWith("RU")
+          ? `✅ Версия ${res.message || "актуальна"}`
+          : `✅ Already up to date ${res.message || ""}`);
+        setTimeout(hideLibStatus, 4000);
+      } else {
+        _resetUpdateBtn();
+        showLibStatus((currentLang.startsWith("RU")
+          ? "⚠️ Обновление: " : "⚠️ Update: ") + (res.message || "ошибка"));
+        setTimeout(hideLibStatus, 6000);
+      }
+    })
+    .catch(() => {
+      // No answer from /api/update/state: the server is already
+      // restarting with the new version.
+      showLibStatus(currentLang.startsWith("RU")
+        ? "🔁 Перезапуск с новой версией..." : "🔁 Restarting with the new version...");
+      _waitServerBack();
+    });
+}
+
+async function forceUpdate() {
+  const btn = document.getElementById("updateNowBtn");
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = currentLang.startsWith("RU")
+      ? "⏳ Проверка..." : "⏳ Checking...";
+  }
+  showLibStatus(currentLang.startsWith("RU")
+    ? "⏳ Проверка обновления..." : "⏳ Checking for updates...");
+  try {
+    await fetch("/api/update/check", {
+      method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({force: true}),
+    });
+  } catch (e) { /* the state poll below handles a dying server */ }
+  setTimeout(pollUpdateState, 800);
 }
 
 /* ------------------------- Downloader self-test (YouTube) ------------------------ */
@@ -875,8 +996,24 @@ async function moveFolderCategory(oldPath, targetParentPath) {
       config.folders = [...new Set(config.folders)];
     }
     
+    // Physically relocate the folder on disk BEFORE saving the new config —
+    // otherwise the UI categories and the disk layout drift apart and the
+    // next scan re-downloads everything into the new place (duplicates).
+    try {
+      const res = await fetch("/api/folder/move", {
+        method: "POST",
+        headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({old_path: oldPath, new_path: newPath}),
+      });
+      const info = await res.json().catch(() => null);
+      if (info && info.ok && info.moved > 0) {
+        showLibStatus(currentLang.startsWith("RU")
+          ? `📦 Перенесено файлов: ${info.moved}`
+          : `📦 Files moved: ${info.moved}`);
+      }
+    } catch (e) { /* the files-check below reconciles the rest */ }
     await saveSettings();
-    // Move files on disk into the new nested folder — no network re-fetch needed.
+    // Move any remaining files on disk into the new nested folder.
     await submitFilesCheckJob();
   }
 }
@@ -889,8 +1026,31 @@ function renderLibraryTree(filter = "") {
   if (!container) return;
   
   const f = filter.toLowerCase().trim();
-  const artists = libraryData.artists || [];
-  
+  const libArtists = libraryData.artists || [];
+
+  // Config artists that have no card in the library (a failed or still
+  // pending resolve) must stay visible — otherwise they are invisible yet
+  // "already in the list". Synthesize placeholder cards for them.
+  const present = new Set(libArtists.map(a => (a.name || "").toLowerCase()));
+  const phantoms = [];
+  allArtists.forEach(a => {
+    const nm = (typeof a === "object" ? a.name : a) || "";
+    if (!nm || present.has(nm.toLowerCase())) return;
+    present.add(nm.toLowerCase());
+    phantoms.push({
+      id: (typeof a === "object" && a.id) || null,
+      name: nm,
+      source: (typeof a === "object" && a.source) || "auto",
+      genre_path: (typeof a === "object" && a.genre_path) || "",
+      followers: 0,
+      ignored: false,
+      albums: [],
+      loading: false,
+      phantom: true,
+    });
+  });
+  const artists = libArtists.concat(phantoms);
+
   if (artists.length === 0) {
     container.innerHTML = `
       <div style="color:var(--text-muted);font-style:italic;text-align:center;padding:1.5rem 0.5rem;font-size:0.85rem;">
@@ -985,7 +1145,11 @@ function renderLibraryTree(filter = "") {
     // Render the folder wrapper header (if it is a non-empty or empty genre folder)
     const isSpecialCategory = (cat !== "");
     if (isSpecialCategory) {
-      const catKey = "genre_" + cat.replace(/[^a-zA-Z0-9]/g, "_");
+      // Stable, UNIQUE key per folder name. The old [^a-zA-Z0-9]→_ slug gave
+      // identical keys to different Cyrillic names of the same length
+      // ("Рок" and "Поп" both became "genre___"), so every header toggled
+      // the first folder's children.
+      const catKey = "genre_" + encodeURIComponent(cat).replace(/'/g, "%27");
       const isCatExpanded = f || !!expandedNodes[catKey];
       
       html += `
@@ -996,7 +1160,10 @@ function renderLibraryTree(filter = "") {
               <span>📁 ${esc(cat)}</span>
               <span style="font-size: 0.72rem; font-weight: normal; color: var(--text-muted);">(${matchedCategoryArtists.length})</span>
             </span>
-            ${matchedCategoryArtists.length === 0 ? `<button class="del-btn" onclick="event.stopPropagation(); removeEmptyFolder('${esc(cat)}')" style="background: none; border: none; color: rgba(255,255,255,0.4); cursor: pointer; padding: 2px 6px; font-size: 0.75rem; transition: color 0.15s;" onmouseover="this.style.color='#ff4a4a'" onmouseout="this.style.color='rgba(255,255,255,0.4)'">✕</button>` : ""}
+            <span style="display: flex; align-items: center; gap: 2px;">
+              <button class="del-btn" onclick="event.stopPropagation(); renameFolderCategory('${esc(cat)}')" style="background: none; border: none; color: rgba(255,255,255,0.4); cursor: pointer; padding: 2px 6px; font-size: 0.75rem; transition: color 0.15s;" onmouseover="this.style.color='#8b5cf6'" onmouseout="this.style.color='rgba(255,255,255,0.4)'" title="${currentLang.startsWith("RU") ? 'Переименовать папку (файлы и артисты переедут)' : 'Rename folder (files and artists move too)'}">✏️</button>
+              ${matchedCategoryArtists.length === 0 ? `<button class="del-btn" onclick="event.stopPropagation(); removeEmptyFolder('${esc(cat)}')" style="background: none; border: none; color: rgba(255,255,255,0.4); cursor: pointer; padding: 2px 6px; font-size: 0.75rem; transition: color 0.15s;" onmouseover="this.style.color='#ff4a4a'" onmouseout="this.style.color='rgba(255,255,255,0.4)'">✕</button>` : ""}
+            </span>
           </div>
           <div class="tree-node-children ${isCatExpanded ? 'expanded' : ''}" id="children_${catKey}" style="padding: 6px 0 0 10px; border-left: 1px dashed rgba(29, 185, 84, 0.15); margin-left: 15px; margin-top: 4px; display: ${isCatExpanded ? 'block' : 'none'};">
       `;
@@ -1029,22 +1196,9 @@ function renderLibraryTree(filter = "") {
       let listenUrl = '';
       let listenTitle = 'Open Link';
       let clickHandler = '';
-      const spId = art.spotify_id || (art.id && !/^\d+$/.test(art.id) && String(art.id).length === 22 ? art.id : null);
-      const dzId = art.deezer_id || (art.id && /^\d+$/.test(art.id) ? art.id : null);
       let linkLabel = 'Catalog';
-      if (spId) {
-        listenUrl = 'https://open.spotify.com/artist/' + spId;
-        listenTitle = 'Open Spotify';
-        linkLabel = 'Spotify';
-      } else if (dzId) {
-        listenUrl = 'https://www.deezer.com/artist/' + dzId;
-        listenTitle = 'Open Deezer';
-        linkLabel = 'Deezer';
-      } else {
-        listenTitle = currentLang.startsWith("RU") ? 'Ссылка не найдена' : 'No artist link';
-        linkLabel = '—';
-      }
       const artConfig = (allArtists || []).find(a => a && (typeof a === "object" ? a.name : a) === artName);
+      const artChannels = (artConfig && Array.isArray(artConfig.youtube_channels)) ? artConfig.youtube_channels : [];
       const artSource = (art.source || (artConfig && artConfig.source) || config.music_source || "deezer").toLowerCase() || "deezer";
       const knownSources = ["spotify", "deezer", "yandex", "zvuk"];
       // Both reads of config.music_source need the fallback: the condition
@@ -1052,11 +1206,44 @@ function renderLibraryTree(filter = "") {
       // threw a TypeError and the whole library tree failed to render.
       const globalSource = (config.music_source || "deezer").toLowerCase();
       const selSource = knownSources.includes(artSource) ? artSource : (knownSources.includes(globalSource) ? globalSource : "deezer");
+
+      // The 🎧 link must lead to the artist's *own* monitoring platform:
+      // with source=zvuk it used to always open Spotify, because the link
+      // was built from whichever id happened to be saved first.
+      const PLATFORM_LINKS = {
+        spotify: { idKey: "spotify_id", url: id => 'https://open.spotify.com/artist/' + id,
+                   label: 'Spotify', ru: 'Открыть Spotify', en: 'Open Spotify' },
+        deezer:  { idKey: "deezer_id",  url: id => 'https://www.deezer.com/artist/' + id,
+                   label: 'Deezer', ru: 'Открыть Deezer', en: 'Open Deezer' },
+        yandex:  { idKey: "yandex_id",  url: id => 'https://music.yandex.ru/artist/' + id,
+                   label: 'Яндекс', ru: 'Открыть Яндекс.Музыку', en: 'Open Yandex Music' },
+        zvuk:    { idKey: "zvuk_id",    url: id => 'https://zvuk.com/artist/' + id,
+                   label: 'Zvuk', ru: 'Открыть Zvuk', en: 'Open Zvuk' },
+      };
+      let matchedPlatform = null;
+      for (const s of [selSource].concat(knownSources.filter(x => x !== selSource))) {
+        const p = PLATFORM_LINKS[s];
+        let pid = art[p.idKey] || null;
+        if (!pid && art.id) {
+          // Legacy heuristic: a 22-char alphanumeric is a Spotify id, digits
+          // fit any numeric-platform id (deezer/yandex/zvuk all use digits).
+          if (s === "spotify" && !/^\d+$/.test(String(art.id)) && String(art.id).length === 22) pid = art.id;
+          else if (s !== "spotify" && /^\d+$/.test(String(art.id))) pid = art.id;
+        }
+        if (pid) { matchedPlatform = p; listenUrl = p.url(pid); break; }
+      }
+      if (matchedPlatform) {
+        listenTitle = currentLang.startsWith("RU") ? matchedPlatform.ru : matchedPlatform.en;
+        linkLabel = matchedPlatform.label;
+      } else {
+        listenTitle = currentLang.startsWith("RU") ? 'Ссылка не найдена' : 'No artist link';
+        linkLabel = '—';
+      }
       const artHeaderClass = art.loading ? "not-completed-gray" : (isArtCompleted ? "completed-green" : "not-completed-gray");
 
       html += `
-        <div class="tree-node" draggable="true" ondragstart="onArtistDragStart(event, '${esc(artName)}')" style="margin-left: 0 !important; padding-left: 0 !important; border-left: 1px solid ${isArtCompleted ? 'rgba(16, 185, 129, 0.25)' : 'rgba(255, 255, 255, 0.06)'} !important; border-top: 1px solid ${isArtCompleted ? 'rgba(16, 185, 129, 0.25)' : 'rgba(255, 255, 255, 0.06)'}; border-right: 1px solid ${isArtCompleted ? 'rgba(16, 185, 129, 0.25)' : 'rgba(255, 255, 255, 0.06)'}; border-bottom: 1px solid ${isArtCompleted ? 'rgba(16, 185, 129, 0.25)' : 'rgba(255, 255, 255, 0.06)'}; background: rgba(255, 255, 255, 0.01); border-radius: 8px; overflow: hidden; margin-bottom: 10px; cursor: grab;">
-          <div class="tree-node-header ${artHeaderClass}" onclick="toggleNodeExpand('${artKey}')" style="display: flex; flex-direction: column; align-items: stretch; padding: 10px 12px; gap: 4px; height: auto; border: none !important; border-bottom: 1px solid rgba(255,255,255,0.04) !important; border-radius: 0; background: ${isArtCompleted ? 'rgba(16, 185, 129, 0.03)' : 'rgba(255,255,255,0.02)'} !important;">
+        <div class="tree-node" draggable="true" ondragstart="onArtistDragStart(event, '${esc(artName)}')" style="margin-left: 0 !important; padding-left: 0 !important; border-left: 1px solid ${isArtCompleted ? 'rgba(16, 185, 129, 0.25)' : 'rgba(255, 255, 255, 0.06)'} !important; border-top: 1px solid ${isArtCompleted ? 'rgba(16, 185, 129, 0.25)' : 'rgba(255, 255, 255, 0.06)'}; border-right: 1px solid ${isArtCompleted ? 'rgba(16, 185, 129, 0.25)' : 'rgba(255, 255, 255, 0.06)'}; border-bottom: 1px solid ${isArtCompleted ? 'rgba(16, 185, 129, 0.25)' : 'rgba(255, 255, 255, 0.06)'}; background: rgba(255, 255, 255, 0.01); border-radius: 8px; margin-bottom: 10px; cursor: grab;">
+          <div class="tree-node-header ${artHeaderClass}" onclick="toggleNodeExpand('${artKey}')" style="display: flex; flex-direction: column; align-items: stretch; padding: 10px 12px; gap: 4px; height: auto; border: none !important; border-bottom: 1px solid rgba(255,255,255,0.04) !important; border-radius: 8px 8px 0 0; background: ${isArtCompleted ? 'rgba(16, 185, 129, 0.03)' : 'rgba(255,255,255,0.02)'} !important;">
             
             <!-- TOP ROW: Name + Delete button -->
             <div style="display: flex; justify-content: space-between; align-items: center; width: 100%;">
@@ -1068,75 +1255,64 @@ function renderLibraryTree(filter = "") {
               <button class="del-btn" onclick="event.stopPropagation(); removeArtistByName('${esc(artName)}')" style="background: none; border: none; color: rgba(255,255,255,0.4); cursor: pointer; padding: 4px; font-size: 0.9rem; transition: color 0.15s;">✕</button>
             </div>
             
-            <!-- BOTTOM ROW: Meta icons and toggles -->
-            <div class="tree-actions" onclick="event.stopPropagation()" style="display: flex; align-items: center; flex-wrap: nowrap !important; gap: 8px; font-size: 0.7rem; color: var(--text-muted); border-top: 1px solid rgba(255,255,255,0.03); padding-top: 4px; margin-top: 2px; width: 100%; height: auto; padding-left: 18px; justify-content: space-between; overflow: hidden;">
-              
-              <!-- Left grouped metadata icons -->
-              <div style="display: flex; align-items: center; gap: 8px; flex-wrap: nowrap; overflow: hidden;">
-                ${art.fallback_deezer ? `<span style="color: #ffb300; font-size: 0.75rem; cursor: help; flex-shrink: 0;" title="${esc(currentLang.startsWith("RU") ? "Каталог: Deezer или MusicBrainz (Spotify недоступен)" : "Catalog from Deezer or MusicBrainz (Spotify unavailable)")}">⚠️</span>` : ""}
-                
-                <!-- Followers -->
-                <div style="display: flex; align-items: center; gap: 2px; flex-shrink: 0;" title="Followers">
-                  <span>👥</span>
-                  <span>${esc(art.followers != null ? art.followers.toLocaleString() : '0')}</span>
-                </div>
+            <!-- BOTTOM ROW: uniform chip bar — wraps cleanly on narrow
+                 columns, nothing is ever clipped -->
+            <div class="tree-actions artist-meta" onclick="event.stopPropagation()">
+              ${art.fallback_deezer ? `<span class="chip warn-chip" title="${esc(currentLang.startsWith("RU") ? "Каталог: Deezer или MusicBrainz (Spotify недоступен)" : "Catalog from Deezer or MusicBrainz (Spotify unavailable)")}">${ico('warn')}</span>` : ""}
 
-                <!-- Genre Subfolder Selector (No more text fields!) -->
-                <div style="display: flex; align-items: center; gap: 2px; flex-shrink: 1; overflow: hidden;">
-                  <span>📁</span>
-                  <select class="genre-select" onchange="onGenreSelect('${esc(artName)}', this)" style="max-width: 65px; padding: 1px 4px; background: rgba(255,255,255,0.05); color: var(--text); border: 1px solid rgba(255,255,255,0.1); border-radius: 4px; font-size: 0.68rem; outline: none; cursor: pointer; text-overflow: ellipsis;" title="${currentLang.startsWith("RU") ? 'Выберите папку или создайте новую' : 'Choose subfolder or create new'}">
-                    <option value="" ${!art.genre_path ? 'selected' : ''}>—</option>
-                    ${existingGenres.map(g => `<option value="${esc(g)}" ${art.genre_path === g ? 'selected' : ''}>${esc(g)}</option>`).join('')}
-                    <option value="__NEW_GENRE__" style="color: #1db954; font-weight: bold;">➕ ${currentLang.startsWith("RU") ? 'Новая...' : 'New...'}</option>
-                  </select>
-                </div>
+              <span class="chip" title="Followers">${ico('users')} <b>${esc(art.followers != null ? art.followers.toLocaleString() : '0')}</b></span>
 
-                <!-- Monitoring platform (source) selector -->
-                <div style="display: flex; align-items: center; gap: 2px; flex-shrink: 0;" title="${esc(currentLang.startsWith("RU") ? "Площадка для мониторинга" : "Monitoring platform")}">
-                  <span>🌐</span>
-                  <select class="platform-select" onchange="onSourceSelect('${esc(artName)}', this)" title="${esc(currentLang.startsWith("RU") ? "Трекер для мониторинга: Spotify / Deezer / Яндекс / Zvuk" : "Monitoring tracker: Spotify / Deezer / Yandex / Zvuk")}">
-                    <option value="spotify" ${selSource === "spotify" ? "selected" : ""}>Spotify</option>
-                    <option value="deezer" ${selSource === "deezer" ? "selected" : ""}>Deezer</option>
-                    <option value="yandex" ${selSource === "yandex" ? "selected" : ""}>Яндекс</option>
-                    <option value="zvuk" ${selSource === "zvuk" ? "selected" : ""}>Zvuk</option>
-                  </select>
-                </div>
+              <!-- Genre Subfolder Selector (No more text fields!) -->
+              <span class="chip" title="${currentLang.startsWith("RU") ? 'Выберите папку или создайте новую' : 'Choose subfolder or create new'}">
+                ${ico('folder')} <select class="genre-select" onchange="onGenreSelect('${esc(artName)}', this)" title="${currentLang.startsWith("RU") ? 'Выберите папку или создайте новую' : 'Choose subfolder or create new'}">
+                  <option value="" ${!art.genre_path ? 'selected' : ''}>—</option>
+                  ${existingGenres.map(g => `<option value="${esc(g)}" ${art.genre_path === g ? 'selected' : ''}>${esc(g)}</option>`).join('')}
+                  <option value="__NEW_GENRE__" style="color: #1db954; font-weight: bold;">➕ ${currentLang.startsWith("RU") ? 'Новая...' : 'New...'}</option>
+                </select>
+              </span>
 
-                <!-- Per-artist downloader override -->
-                <div style="display: flex; align-items: center; gap: 2px; flex-shrink: 0;" title="${esc(currentLang.startsWith("RU") ? "Загрузчик для этого артиста (переопределение)" : "Downloader for this artist (override)")}">
-                  <span>⬇️</span>
-                  <select class="downloader-select" onchange="onDownloaderSelect('${esc(artName)}', this)" title="${esc(currentLang.startsWith("RU") ? "Загрузчик: YouTube / Zvuk" : "Downloader: YouTube / Zvuk")}">
-                    <option value="" ${!art.downloader ? "selected" : ""}>auto</option>
-                    <option value="youtube" ${art.downloader === "youtube" ? "selected" : ""}>YouTube</option>
-                    <option value="zvuk" ${art.downloader === "zvuk" ? "selected" : ""}>Zvuk</option>
-                  </select>
-                </div>
+              <!-- Monitoring platform (source) selector -->
+              <span class="chip" title="${esc(currentLang.startsWith("RU") ? "Площадка для мониторинга" : "Monitoring platform")}">
+                ${ico('globe')} <select class="platform-select" onchange="onSourceSelect('${esc(artName)}', this)" title="${esc(currentLang.startsWith("RU") ? "Трекер для мониторинга: Spotify / Deezer / Яндекс / Zvuk" : "Monitoring tracker: Spotify / Deezer / Yandex / Zvuk")}">
+                  <option value="spotify" ${selSource === "spotify" ? "selected" : ""}>Spotify</option>
+                  <option value="deezer" ${selSource === "deezer" ? "selected" : ""}>Deezer</option>
+                  <option value="yandex" ${selSource === "yandex" ? "selected" : ""}>Яндекс</option>
+                  <option value="zvuk" ${selSource === "zvuk" ? "selected" : ""}>Zvuk</option>
+                </select>
+              </span>
 
-                <!-- Headphone link -->
-                <div style="display: flex; align-items: center; gap: 2px; flex-shrink: 0;">
-                  <a href="${listenUrl ? esc(listenUrl) : '#'}" ${clickHandler ? `onclick="${clickHandler}"` : 'target="_blank"'} style="color: var(--text-muted); text-decoration: none; display: flex; align-items: center; gap: 2px;" title="${esc(listenTitle)}">
-                    <span>🎧</span>
-                    <span style="border-bottom: 1px dashed rgba(255,255,255,0.3); font-size: 0.65rem;">${esc(linkLabel)}</span>
-                  </a>
-                </div>
-              </div>
-              
+              <!-- YouTube channel search zone: when set, audio for this artist
+                   is searched ONLY inside these channels. Click opens a
+                   dropdown with the channel list + add/remove. -->
+              <span class="chip-wrap">
+                <span class="chip channel-pill${artChannels.length ? ' active' : ''}" onclick="onChannelEdit('${esc(artName)}', event)" title="${esc(artChannels.length
+                  ? (currentLang.startsWith("RU") ? 'Зона поиска YouTube: ' + artChannels.join(' | ') : 'YouTube search zone: ' + artChannels.join(' | '))
+                  : (currentLang.startsWith("RU") ? 'Каналы не заданы — обычный глобальный поиск. Нажмите, чтобы ограничить поиск каналами артиста.' : 'No channels set — global search. Click to restrict the search to artist channels.'))}">${ico('tv')}${artChannels.length ? ` <span>${artChannels.length}</span>` : ""}</span>
+                ${channelPopArtist === artName ? _channel_pop_html(artName, artChannels) : ""}
+              </span>
+
+              <!-- Per-artist downloader override -->
+              <span class="chip" title="${esc(currentLang.startsWith("RU") ? "Загрузчик для этого артиста (переопределение)" : "Downloader for this artist (override)")}">
+                ${ico('download')} <select class="downloader-select" onchange="onDownloaderSelect('${esc(artName)}', this)" title="${esc(currentLang.startsWith("RU") ? "Загрузчик: YouTube / Zvuk" : "Downloader: YouTube / Zvuk")}">
+                  <option value="" ${!art.downloader ? "selected" : ""}>auto</option>
+                  <option value="youtube" ${art.downloader === "youtube" ? "selected" : ""}>YouTube</option>
+                  <option value="zvuk" ${art.downloader === "zvuk" ? "selected" : ""}>Zvuk</option>
+                </select>
+              </span>
+
+              <!-- Headphone link -->
+              <span class="chip listen-chip">
+                <a href="${listenUrl ? esc(listenUrl) : '#'}" ${clickHandler ? `onclick="${clickHandler}"` : 'target="_blank"'} title="${esc(listenTitle)}">${ico('headphones')} <span class="lbl">${esc(linkLabel)}</span></a>
+              </span>
+
               <!-- Force download whole artist -->
-              <div style="display: flex; align-items: center; flex-shrink: 0;" onclick="event.stopPropagation()">
-                <span class="force-pill" onclick="forceDownloadArtist('${esc(artName)}')" title="${esc(currentLang.startsWith("RU") ? "Форс-загрузка всех треков артиста" : "Force-download all artist tracks")}" style="cursor: pointer; padding: 2px 6px; border-radius: 8px; font-size: 0.6rem; font-weight: 500; display: inline-flex; align-items: center; gap: 2px; transition: all 0.15s ease; background: rgba(56,189,248,0.08); border: 1px solid rgba(56,189,248,0.25); color:var(--text-muted);" onmouseover="this.style.borderColor='#38bdf8'; this.style.color='#38bdf8'" onmouseout="this.style.borderColor='rgba(56,189,248,0.25)'; this.style.color='var(--text-muted)'">
-                  <span>⚡</span>
-                </span>
-              </div>
-              <!-- Ignore button (pill) -->
-              <div style="display: flex; align-items: center; flex-shrink: 0;" onclick="event.stopPropagation()">
-                <span class="ignore-pill ${isArtIgnored ? 'active' : ''}" onclick="toggleIgnore('${esc(artId)}', null, null, event)" style="cursor: pointer; padding: 2px 6px; border-radius: 8px; font-size: 0.6rem; font-weight: 500; display: inline-flex; align-items: center; gap: 2px; transition: all 0.15s ease; ${isArtIgnored ? 'background: rgba(239,68,68,0.15); border: 1px solid rgba(239,68,68,0.3); color:#ef4444;' : 'background: rgba(255,255,255,0.03); border: 1px solid rgba(255,255,255,0.08); color:var(--text-muted);'}" onmouseover="this.style.borderColor='#ef4444'; this.style.color='#ef4444'" onmouseout="this.style.borderColor='${isArtIgnored ? 'rgba(239,68,68,0.3)' : 'rgba(255,255,255,0.08)'}'; this.style.color='${isArtIgnored ? '#ef4444' : 'var(--text-muted)'}'">
-                  <span>🚫</span> <span>${loadedTranslations.ignore_label || "Ignore"}</span>
-                </span>
-              </div>
-              
+              <span class="chip force-chip" onclick="forceDownloadArtist('${esc(artName)}')" title="${esc(currentLang.startsWith("RU") ? "Форс-загрузка всех треков артиста" : "Force-download all artist tracks")}">${ico('bolt')}</span>
+
+              <!-- Ignore button -->
+              <span class="chip ignore-chip${isArtIgnored ? ' active' : ''}" onclick="toggleIgnore('${esc(artId)}', null, null, event)" title="${esc(loadedTranslations.ignore_label || "Ignore")}">${ico('ban')} <span>${loadedTranslations.ignore_label || "Ignore"}</span></span>
             </div>
           </div>
-          <div class="tree-node-children ${isArtExpanded ? 'expanded' : ''}" id="children_${artKey}" style="padding: 6px 10px 10px 10px; background: rgba(0,0,0,0.12); margin-bottom: 0 !important; padding-bottom: 10px !important;">
+          <div class="tree-node-children ${isArtExpanded ? 'expanded' : ''}" id="children_${artKey}" style="padding: 6px 10px 10px 10px; background: rgba(8,10,15,0.28); border-radius: 0 0 8px 8px; margin-bottom: 0 !important; padding-bottom: 10px !important;">
       `;
 
       if (art.loading) {
@@ -1170,10 +1346,10 @@ function renderLibraryTree(filter = "") {
               <!-- Right: Force album + Ignore -->
               <div class="tree-actions" onclick="event.stopPropagation()">
                 <span class="force-pill" onclick="forceDownloadAlbum('${esc(artId)}', '${esc(albId)}', '${esc(artName)}')" title="${esc(currentLang.startsWith("RU") ? "Форс-загрузка альбома" : "Force-download album")}" style="cursor: pointer; padding: 1px 6px; border-radius: 8px; font-size: 0.6rem; font-weight: 500; display: inline-flex; align-items: center; gap: 2px; transition: all 0.15s ease; background: rgba(56,189,248,0.08); border: 1px solid rgba(56,189,248,0.25); color:var(--text-muted);" onmouseover="this.style.borderColor='#38bdf8'; this.style.color='#38bdf8'" onmouseout="this.style.borderColor='rgba(56,189,248,0.25)'; this.style.color='var(--text-muted)'">
-                  <span>⚡</span>
+                  ${ico('bolt')}
                 </span>
                 <span class="ignore-pill ${isAlbIgnored ? 'active' : ''}" onclick="toggleIgnore('${esc(artId)}', '${esc(albId)}', null, event)" style="cursor: pointer; padding: 1px 6px; border-radius: 8px; font-size: 0.6rem; font-weight: 500; display: inline-flex; align-items: center; gap: 2px; transition: all 0.15s ease; ${isAlbIgnored ? 'background: rgba(239,68,68,0.15); border: 1px solid rgba(239,68,68,0.3); color:#ef4444;' : 'background: rgba(255,255,255,0.03); border: 1px solid rgba(255,255,255,0.08); color:var(--text-muted);'}" onmouseover="this.style.borderColor='#ef4444'; this.style.color='#ef4444'" onmouseout="this.style.borderColor='${isAlbIgnored ? 'rgba(239,68,68,0.3)' : 'rgba(255,255,255,0.08)'}'; this.style.color='${isAlbIgnored ? '#ef4444' : 'var(--text-muted)'}'">
-                  <span>🚫</span> <span>${loadedTranslations.ignore_label || "Ignore"}</span>
+                  ${ico('ban')} <span>${loadedTranslations.ignore_label || "Ignore"}</span>
                 </span>
               </div>
               
@@ -1210,10 +1386,10 @@ function renderLibraryTree(filter = "") {
                 <!-- Right: Force track + Ignore -->
                 <div style="display: flex; align-items: center; gap: 8px; flex-shrink: 0;" onclick="event.stopPropagation()">
                   <span class="force-pill" onclick="forceDownloadTrack('${esc(artId)}', '${esc(albId)}', '${esc(trkId)}', '${esc(artName)}')" title="${esc(currentLang.startsWith("RU") ? "Форс-загрузка трека" : "Force-download track")}" style="cursor: pointer; padding: 1px 5px; border-radius: 8px; font-size: 0.6rem; font-weight: 500; display: inline-flex; align-items: center; gap: 2px; transition: all 0.15s ease; background: rgba(56,189,248,0.08); border: 1px solid rgba(56,189,248,0.25); color:var(--text-muted);" onmouseover="this.style.borderColor='#38bdf8'; this.style.color='#38bdf8'" onmouseout="this.style.borderColor='rgba(56,189,248,0.25)'; this.style.color='var(--text-muted)'">
-                    <span>⚡</span>
+                    ${ico('bolt')}
                   </span>
                   <span class="ignore-pill ${isTrkIgnored ? 'active' : ''}" onclick="toggleIgnore('${esc(artId)}', '${esc(albId)}', '${esc(trkId)}', event)" style="cursor: pointer; padding: 1px 6px; border-radius: 8px; font-size: 0.6rem; font-weight: 500; display: inline-flex; align-items: center; gap: 2px; transition: all 0.15s ease; ${isTrkIgnored ? 'background: rgba(239,68,68,0.15); border: 1px solid rgba(239,68,68,0.3); color:#ef4444;' : 'background: rgba(255,255,255,0.03); border: 1px solid rgba(255,255,255,0.08); color:var(--text-muted);'}" onmouseover="this.style.borderColor='#ef4444'; this.style.color='#ef4444'" onmouseout="this.style.borderColor='${isTrkIgnored ? 'rgba(239,68,68,0.3)' : 'rgba(255,255,255,0.08)'}'; this.style.color='${isTrkIgnored ? '#ef4444' : 'var(--text-muted)'}'">
-                    <span>🚫</span> <span>${loadedTranslations.ignore_label || "Ignore"}</span>
+                    ${ico('ban')} <span>${loadedTranslations.ignore_label || "Ignore"}</span>
                   </span>
                 </div>
                 
@@ -1236,9 +1412,14 @@ function renderLibraryTree(filter = "") {
       });
       
       if (art.albums.length === 0 && !art.loading) {
+        const hint = art.phantom
+          ? (currentLang.startsWith("RU")
+            ? "Карточка ещё не загружена — нажмите «Обновить» в блоке Артисты"
+            : "Card not loaded yet — press \"Update\" in the Artists block")
+          : (loadedTranslations.no_albums_hint || "No albums.");
         html += `
           <div style="color:var(--text-muted);font-style:italic;font-size:0.75rem;padding:0.3rem 1rem;">
-            ${loadedTranslations.no_albums_hint || "No albums."}
+            ${hint}
           </div>`;
       }
       
@@ -1329,6 +1510,126 @@ async function onSourceSelect(artName, selectElement) {
   await changeArtistSource(artName, val);
 }
 
+/* YouTube channel search zone UI.
+   The metadata page (zvuk/spotify/...) stays the source of truth for WHAT to
+   download; the artist's channel links constrain WHERE YouTube looks. The
+   list lives in a dropdown attached to the 📺 chip (not a browser prompt). */
+let channelPopArtist = null;
+
+function _channel_pop_html(artName, channels) {
+  const isRu = currentLang.startsWith("RU");
+  const san = String(artName).replace(/[^A-Za-z0-9]/g, "_");
+  const rows = (channels || []).map(ch => `
+      <span class="chan-row">
+        ${ico('tv')}
+        <a href="${esc(ch)}" target="_blank" rel="noopener" title="${esc(ch)}">${esc(ch)}</a>
+        <span class="pop-x" onclick="onChannelRemove('${esc(artName)}', '${esc(ch)}', event)" title="${isRu ? 'Убрать канал' : 'Remove channel'}">${ico('x')}</span>
+      </span>`).join("");
+  return `
+    <span class="channel-pop" onclick="event.stopPropagation()">
+      <span class="pop-title">${isRu ? 'Зона поиска YouTube' : 'YouTube search zone'}</span>
+      ${rows || `<span class="pop-empty">${isRu ? 'Каналов нет — обычный глобальный поиск' : 'No channels — global search'}</span>`}
+      <span class="pop-addrow">
+        <input id="chanIn_${esc(san)}" class="pop-input" type="text"
+               placeholder="${isRu ? 'UC…, /channel/… или @handle' : 'UC…, /channel/… or @handle'}"
+               onkeydown="if(event.key==='Enter'){ onChannelAdd('${esc(artName)}', this.value); }">
+        <span class="pop-add" onclick="onChannelAdd('${esc(artName)}', document.getElementById('chanIn_${esc(san)}').value)" title="${isRu ? 'Добавить канал' : 'Add channel'}">${ico('plus')}</span>
+      </span>
+      <span class="pop-hint">${isRu ? 'Аудио будет искаться только в этих каналах' : 'Audio will be searched only inside these channels'}</span>
+    </span>`;
+}
+
+async function _set_artist_channels(artName, channels, isRu) {
+  const idx = allArtists.findIndex(a => {
+    const name = (typeof a === "object" ? a.name : a) || "";
+    return name.toLowerCase() === artName.toLowerCase();
+  });
+  if (idx === -1) return false;
+  const entry = allArtists[idx];
+  if (typeof entry === "string") {
+    allArtists[idx] = {
+      name: entry,
+      id: null,
+      source: config.music_source || "deezer",
+      downloader: "",
+      spotify_id: null,
+      deezer_id: null,
+      spotify_name: null,
+      youtube_channels: channels,
+      genre_path: ""
+    };
+  } else {
+    entry.youtube_channels = channels;
+  }
+  showLibStatus(channels.length
+    ? (isRu ? `📺 Поиск для «${artName}» ограничен каналами (${channels.length} шт.)` : `📺 Search for "${artName}" is limited to ${channels.length} channel(s)`)
+    : (isRu ? `📺 Каналы для «${artName}» сброшены — обычный глобальный поиск` : `📺 Channels cleared for "${artName}" — global search again`));
+  renderLibraryTree(document.getElementById("artistSearch").value);
+  await saveSettings();
+  return true;
+}
+
+function _looks_like_channel(value) {
+  const s = String(value || "").trim();
+  if (!s) return false;
+  return /^UC[0-9A-Za-z_-]{20,}$/.test(s) ||
+         /(?:youtube\.com|youtu\.be)/i.test(s);
+}
+
+function onChannelEdit(artName, event) {
+  if (event) event.stopPropagation();
+  channelPopArtist = (channelPopArtist === artName) ? null : artName;
+  renderLibraryTree(document.getElementById("artistSearch").value);
+}
+
+async function onChannelAdd(artName, rawValue) {
+  const isRu = currentLang.startsWith("RU");
+  const value = String(rawValue || "");
+  const parts = value.split(/[\r\n]+/).map(s => s.trim()).filter(Boolean);
+  const bad = parts.filter(p => !_looks_like_channel(p));
+  if (bad.length) {
+    showLibStatus(isRu
+      ? `⚠️ Не похоже на канал YouTube: ${bad.join(", ")}`
+      : `⚠️ Not a YouTube channel: ${bad.join(", ")}`);
+    return;
+  }
+  const idx = allArtists.findIndex(a => {
+    const name = (typeof a === "object" ? a.name : a) || "";
+    return name.toLowerCase() === artName.toLowerCase();
+  });
+  if (idx === -1) return;
+  const entry = allArtists[idx];
+  const current = (entry && typeof entry === "object" && Array.isArray(entry.youtube_channels))
+    ? entry.youtube_channels.slice() : [];
+  const merged = current.concat(parts.filter(p => !current.includes(p)));
+  if (!merged.length) return;
+  await _set_artist_channels(artName, merged, isRu);
+}
+
+async function onChannelRemove(artName, ch, event) {
+  if (event) event.stopPropagation();
+  const isRu = currentLang.startsWith("RU");
+  const idx = allArtists.findIndex(a => {
+    const name = (typeof a === "object" ? a.name : a) || "";
+    return name.toLowerCase() === artName.toLowerCase();
+  });
+  if (idx === -1) return;
+  const entry = allArtists[idx];
+  const current = (entry && typeof entry === "object" && Array.isArray(entry.youtube_channels))
+    ? entry.youtube_channels.filter(c => c !== ch) : [];
+  await _set_artist_channels(artName, current, isRu);
+}
+
+/* Click anywhere outside the open dropdown closes it. */
+document.addEventListener("click", (ev) => {
+  if (!channelPopArtist) return;
+  const t = ev && ev.target;
+  if (t && typeof t.closest === "function" && t.closest(".chip-wrap")) return;
+  channelPopArtist = null;
+  const searchEl = document.getElementById("artistSearch");
+  renderLibraryTree((searchEl && searchEl.value) || "");
+});
+
 async function changeArtistDownloader(artName, newDownloader) {
   const idx = allArtists.findIndex(a => {
     const name = (typeof a === "object" ? a.name : a) || "";
@@ -1371,6 +1672,8 @@ async function changeArtistGenrePath(artName, newPath) {
     return name.toLowerCase() === artName.toLowerCase();
   });
   if (idx !== -1) {
+    const oldGenre = (typeof allArtists[idx] === "object"
+      ? allArtists[idx].genre_path : "") || "";
     if (typeof allArtists[idx] === "string") {
       allArtists[idx] = {
         name: allArtists[idx],
@@ -1384,7 +1687,7 @@ async function changeArtistGenrePath(artName, newPath) {
     } else {
       allArtists[idx].genre_path = newPath.trim();
     }
-    
+
     // Mark as loading locally for visual feedback
     if (libraryData.artists) {
       const artNode = libraryData.artists.find(a => a.name.toLowerCase() === artName.toLowerCase());
@@ -1394,15 +1697,44 @@ async function changeArtistGenrePath(artName, newPath) {
         renderLibraryTree(document.getElementById("artistSearch").value);
       }
     }
-    
+
     showLibStatus(currentLang.startsWith("RU") ? `⏳ Перемещение файлов для ${artName}...` : `⏳ Migrating files for ${artName}...`);
+    // Physically relocate the artist's folder BEFORE saving the new config —
+    // otherwise the UI category and the disk layout drift apart.
+    let movedInfo = null;
+    try {
+      const res = await fetch("/api/artist/move", {
+        method: "POST",
+        headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({name: artName, old_genre: oldGenre,
+                              new_genre: newPath.trim()}),
+      });
+      movedInfo = await res.json().catch(() => null);
+    } catch (e) { /* the re-check below still reconciles the tree */ }
     await saveSettings();
     // Only re-check files on disk (move them into the new folder) — no network call.
     await submitFilesCheckJob();
+    if (movedInfo && movedInfo.ok === false) {
+      showLibStatus(currentLang.startsWith("RU")
+        ? `⚠️ Папку перенести не удалось — файлы поправит фоновая проверка`
+        : `⚠️ Folder move failed — the background check will reconcile`);
+    } else if (movedInfo && movedInfo.ok && movedInfo.moved > 0) {
+      showLibStatus(currentLang.startsWith("RU")
+        ? `📦 Перенесено файлов: ${movedInfo.moved}`
+        : `📦 Files moved: ${movedInfo.moved}`);
+    }
   }
 }
 
 /* ------------------------- Artist Inputs & Suggestions ------------------------ */
+
+/* Returning focus to the search box re-runs the search for whatever is
+   already typed — otherwise the user had to delete a char and retype to get
+   the suggestions back after clicking away. */
+function onArtistFocus() {
+  const el = document.getElementById("artistInput");
+  if (el && el.value.trim().length >= 2) onArtistInput();
+}
 
 function onArtistInput() {
   clearTimeout(searchTimeout);
@@ -1477,7 +1809,16 @@ function onArtistInput() {
 async function selectArtist(item) {
   document.getElementById("artistSuggest").style.display = "none";
   document.getElementById("artistInput").value = "";
-  if (!allArtists.some(a => (a.id && a.id === item.id) || a.name.toLowerCase() === item.name.toLowerCase())) {
+  const _linkRaw = (document.getElementById("ytLinkInput") || {}).value || "";
+  const yt = _linkRaw.trim() ? await _takeYtLinkForAdd()
+                             : {channels: null, warn: null};
+  if (allArtists.some(a => (a.id && a.id === item.id) || a.name.toLowerCase() === item.name.toLowerCase())) {
+    showLibStatus(currentLang.startsWith("RU")
+      ? `ℹ️ «${item.name}» уже есть в списке — если карточка пуста, нажмите «Обновить»`
+      : `ℹ️ "${item.name}" is already in the list — press "Update" if its card is empty`);
+    return;
+  }
+  {
     const artName = item.name;
     let source = "auto";
     let zvid = item.zvuk_id || (String(item.id || "").startsWith("zvuk-") ? item.id : null);
@@ -1493,9 +1834,10 @@ async function selectArtist(item) {
       deezer_id: dbid,
       yandex_id: item.yandex_id || (String(item.id || "").startsWith("ya-") ? item.id : null),
       zvuk_id: zvid,
-      genre_path: getTargetFolder()
+      genre_path: getTargetFolder(),
+      ...(yt.channels ? {youtube_channels: yt.channels} : {})
     });
-    
+
     // Add placeholder immediately for instant visual feedback
     if (!libraryData.artists) libraryData.artists = [];
     if (!libraryData.artists.some(a => a.name.toLowerCase() === artName.toLowerCase())) {
@@ -1574,13 +1916,49 @@ function renderTargetFolder() {
 }
 
 
+/* The optional YouTube link next to the artist input: any link (channel or
+ * video) is resolved to the CHANNEL URL by the backend and lands in the
+ * artist's youtube_channels — the search zone is set at add-time. */
+async function _takeYtLinkForAdd() {
+  const linkEl = document.getElementById("ytLinkInput");
+  const raw = linkEl ? linkEl.value.trim() : "";
+  if (!raw) return {channels: null, warn: null};
+  try {
+    const res = await fetch("/api/youtube/channel_from_video", {
+      method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({url: raw}),
+    });
+    const data = await res.json().catch(() => null);
+    if (data && data.ok && data.channel) {
+      if (linkEl) linkEl.value = "";
+      return {channels: [data.channel], warn: null};
+    }
+    return {channels: null,
+            warn: (data && data.message) || "ссылка не распознана"};
+  } catch (e) {
+    return {channels: null, warn: "ссылка не распознана (сеть)"};
+  }
+}
+
 async function addArtist() {
   const input = document.getElementById("artistInput");
   const val = input.value.trim();
   if (!val) return;
   document.getElementById("artistSuggest").style.display = "none";
   input.value = "";
-  if (!allArtists.some(a => (typeof a === "object" ? a.name : a).toLowerCase() === val.toLowerCase())) {
+  // Await the link resolution ONLY when a link was typed: with an empty
+  // field the pushes below must stay synchronous (before the first await).
+  const _linkRaw = (document.getElementById("ytLinkInput") || {}).value || "";
+  const yt = _linkRaw.trim() ? await _takeYtLinkForAdd()
+                             : {channels: null, warn: null};
+  if (allArtists.some(a => (typeof a === "object" ? a.name : a).toLowerCase() === val.toLowerCase())) {
+    showLibStatus(currentLang.startsWith("RU")
+      ? `ℹ️ «${val}» уже есть в списке — если карточка пуста, нажмите «Обновить»`
+      : `ℹ️ "${val}" is already in the list — press "Update" if its card is empty`);
+    return;
+  }
+  {
     allArtists.push({
       id: null,
       name: val,
@@ -1589,7 +1967,8 @@ async function addArtist() {
       spotify_name: null,
       spotify_id: null,
       deezer_id: null,
-      genre_path: getTargetFolder()
+      genre_path: getTargetFolder(),
+      ...(yt.channels ? {youtube_channels: yt.channels} : {})
     });
     
     // Add placeholder immediately for instant visual feedback
@@ -1612,9 +1991,25 @@ async function addArtist() {
       renderLibraryTree(document.getElementById("artistSearch").value);
     }
     
+    let ytNote = "";
+    if (yt.channels) {
+      ytNote = currentLang.startsWith("RU")
+        ? `🔗 ${val}: зона поиска ограничена каналом`
+        : `🔗 ${val}: search zone set to the channel`;
+    } else if (yt.warn) {
+      ytNote = currentLang.startsWith("RU")
+        ? `⚠️ ${val}: ссылка не распознана (${yt.warn}) — поиск глобальный`
+        : `⚠️ ${val}: link unrecognized (${yt.warn}) — global search`;
+    }
     showLibStatus((currentLang.startsWith("RU") ? `⏳ Добавление ${val}: загрузка структуры альбомов и треков (фон)...` : `⏳ Adding ${val}: fetching album and track structure (background)...`));
     // Resolve only this artist (not the whole library) in the background.
     await updateLibraryMetadata(val);
+    // The resolve status has overwritten ours — show the link outcome now,
+    // while the background resolve continues.
+    if (ytNote) {
+      showLibStatus(ytNote);
+      setTimeout(hideLibStatus, 6000);
+    }
   }
 }
 
@@ -1634,6 +2029,75 @@ async function addEmptyFolder() {
       hideLibStatus();
     }
   }
+}
+
+async function renameFolderCategory(oldPath) {
+  /* Rename a category folder in place: the LEAF name changes, the parent
+   * stays. The physical folder moves first (move_genre_folder relocates
+   * the whole tree and rewrites tracks.db paths), then config.folders and
+   * the artists' genre_path are remapped — files and artists stay inside. */
+  const parts = oldPath.split("/");
+  const parent = parts.slice(0, -1).join("/");
+  const leaf = parts[parts.length - 1];
+  const promptMsg = currentLang.startsWith("RU")
+    ? `Новое имя папки (сейчас: «${leaf}»${parent ? `, внутри «${parent}»` : ""}). ` +
+      "Файлы, артисты и база переедут автоматически:"
+    : `New folder name (now: "${leaf}"${parent ? `, inside "${parent}"` : ""}). ` +
+      "Files, artists and the database move automatically:";
+  const raw = prompt(promptMsg, leaf);
+  if (!raw || !raw.trim()) return;
+  const newLeaf = raw.trim().replace(/\\/g, "/").split("/").filter(Boolean).join(" ");
+  if (!newLeaf) return;
+  const newPath = parent ? parent + "/" + newLeaf : newLeaf;
+  if (newPath === oldPath) return;
+
+  const confirmMsg = currentLang.startsWith("RU")
+    ? `Переименовать папку «${oldPath}» в «${newPath}»? Файлы на диске и пути в базе будут перенесены.`
+    : `Rename folder "${oldPath}" to "${newPath}"? Files on disk and database paths will be moved.`;
+  if (!confirm(confirmMsg)) return;
+
+  showLibStatus(currentLang.startsWith("RU")
+    ? `⏳ Переименование папки ${oldPath}...`
+    : `⏳ Renaming folder ${oldPath}...`);
+
+  // 1. Physical move BEFORE the config save: the disk and the UI must not
+  //    drift apart (see moveFolderCategory).
+  try {
+    const res = await fetch("/api/folder/move", {
+      method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({old_path: oldPath, new_path: newPath}),
+    });
+    const info = await res.json().catch(() => null);
+    if (info && info.ok && info.moved > 0) {
+      showLibStatus(currentLang.startsWith("RU")
+        ? `📦 Перенесено файлов: ${info.moved}`
+        : `📦 Files moved: ${info.moved}`);
+    }
+  } catch (e) { /* the files-check below reconciles the rest */ }
+
+  // 2. Remap the empty-folder list and every artist's genre_path.
+  if (config.folders) {
+    config.folders = [...new Set(config.folders.map(f => {
+      const fp = f.trim().replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
+      if (fp === oldPath) return newPath;
+      if (fp.startsWith(oldPath + "/")) return fp.replace(oldPath + "/", newPath + "/");
+      return f;
+    }))];
+  }
+  allArtists.forEach(a => {
+    if (typeof a === "object") {
+      const ap = (a.genre_path || "").trim().replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
+      if (ap === oldPath) {
+        a.genre_path = newPath;
+      } else if (ap.startsWith(oldPath + "/")) {
+        a.genre_path = ap.replace(oldPath + "/", newPath + "/");
+      }
+    }
+  });
+
+  await saveSettings();
+  await submitFilesCheckJob();
 }
 
 async function removeEmptyFolder(catName) {

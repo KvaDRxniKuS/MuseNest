@@ -1,7 +1,6 @@
 import os
 import sys
 import threading
-import webbrowser
 import datetime
 import logging
 import time
@@ -16,6 +15,7 @@ from core import spotify as sp_mod
 from core import source as src_mod
 from core import status, db, monitor, library as lib_mod
 from core import jobs as jobs_mod
+from core import updater as updater_mod
 from flask import Flask, render_template, request, jsonify
 
 app = Flask(__name__)
@@ -47,6 +47,15 @@ db.init()
 status.status["ffmpeg"] = shutil.which("ffmpeg") is not None
 jobs_mod.start()
 
+# The updater thread: periodic version checks (independent of monitoring)
+# with an automatic restart when a new release lands.
+try:
+    threading.Thread(target=_update_loop, daemon=True).start()
+except Exception as e:
+    log.error("Failed to start the update loop: %s", e)
+
+log.info("MuseNest v%s запущен", cfg_mod.APP_VERSION)
+
 
 def _scheduler():
     while True:
@@ -73,9 +82,56 @@ def _scheduler():
             log.error("Scheduler error: %s", e)
 
 
+def _update_loop():
+    """Update checks are NOT tied to monitoring being enabled.
+
+    The check rides the same interval as the re-scan («сперва обновление,
+    потом скан») but runs in its own thread: monitoring off, a config
+    hiccup or an absent Spotify id must never block updates. The first
+    check comes ~1 minute after boot — a tray-hidden app picks up a new
+    release without waiting for the first scheduled scan. When a new
+    version is applied, the process is replaced (state preserved) and the
+    scan runs right after boot via the scan_on_boot flag."""
+    time.sleep(60)   # let the boot settle
+    while True:
+        try:
+            c = cfg_mod.load_config()
+            interval_min = max(1, int(c.get("monitor_interval_minutes", 60)))
+        except Exception:
+            interval_min = 60
+        try:
+            updater_mod.check_and_apply(c)
+        except Exception as e:
+            log.error("Update check failed: %s", e)
+        time.sleep(interval_min * 60)
+
+
+def _scan_on_boot():
+    """The scheduled scan that follows an update restart."""
+    try:
+        time.sleep(5)
+        c = cfg_mod.load_config()
+        if c["monitor_enabled"] and c.get("artists") and c.get("spotify_client_id"):
+            status.log.info("Запуск скана после обновления")
+            monitor.run_scan(c)
+    except Exception as e:
+        log.error("Post-update scan failed: %s", e)
+
+
+# An update restart must not swallow the scheduled scan: the updater leaves
+# a marker and the scan starts right after boot.
+try:
+    if updater_mod.take_scan_on_boot_flag():
+        threading.Thread(target=_scan_on_boot, daemon=True).start()
+except Exception as e:
+    log.error("scan_on_boot check failed: %s", e)
+
+
 @app.route("/")
 def index():
-    return render_template("index.html")
+    # The version is baked into the HTML by the SERVER: a stale cached
+    # app.js can never hide which build is actually running.
+    return render_template("index.html", app_version=cfg_mod.APP_VERSION)
 
 
 @app.route("/api/settings", methods=["GET"])
@@ -99,6 +155,44 @@ def post_settings():
     return jsonify(c)
 
 
+@app.route("/api/artist/move", methods=["POST"])
+def artist_move():
+    """Physically relocate the artist's folder when the UI category changes
+    (drag&drop or the genre dropdown)."""
+    data = request.get_json(force=True, silent=True) or {}
+    name = (data.get("name") or "").strip()
+    if not name:
+        return jsonify({"ok": False, "message": "No artist name"}), 400
+    c = cfg_mod.load_config()
+    try:
+        res = lib_mod.move_artist_files(
+            c, name,
+            old_genre=data.get("old_genre") or "",
+            new_genre=data.get("new_genre") or "",
+        )
+        return jsonify({"ok": True, **res})
+    except Exception as e:
+        log.exception("Artist move failed")
+        return jsonify({"ok": False, "message": str(e)}), 500
+
+
+@app.route("/api/folder/move", methods=["POST"])
+def folder_move():
+    """Physically relocate a whole category folder (folder drag&drop)."""
+    data = request.get_json(force=True, silent=True) or {}
+    old_path = (data.get("old_path") or "").strip()
+    new_path = (data.get("new_path") or "").strip()
+    if not old_path or not new_path:
+        return jsonify({"ok": False, "message": "No folder path"}), 400
+    c = cfg_mod.load_config()
+    try:
+        res = lib_mod.move_genre_folder(c, old_path, new_path)
+        return jsonify({"ok": True, **res})
+    except Exception as e:
+        log.exception("Folder move failed")
+        return jsonify({"ok": False, "message": str(e)}), 500
+
+
 @app.route("/api/pick_folder", methods=["POST"])
 def pick_folder():
     try:
@@ -114,6 +208,77 @@ def pick_folder():
         return jsonify({"ok": False, "canceled": True})
     except Exception as e:
         return jsonify({"ok": False, "message": str(e)}), 500
+
+
+# Force update from the UI: state shared between the POST that starts the
+# check and the GET the button polls while the worker runs.
+_update_state = {"running": False, "result": None}
+_update_lock = threading.Lock()
+
+
+@app.route("/api/update/check", methods=["POST"])
+def update_check():
+    """Start an immediate update check (force = re-apply even when the
+    version matches). The heavy work runs in a thread: when an update is
+    applied the process is REPLACED via execv and this connection dies —
+    the UI notices and waits for the server to come back."""
+    with _update_lock:
+        if _update_state["running"]:
+            return jsonify({"ok": False,
+                            "message": "Update check already running"}), 409
+        _update_state["running"] = True
+        _update_state["result"] = None
+    data = request.get_json(force=True, silent=True) or {}
+    force = bool(data.get("force"))
+
+    def _work():
+        try:
+            c = cfg_mod.load_config()
+            res = updater_mod.check_and_apply(c, do_restart=True,
+                                              force=force)
+        except Exception as e:
+            res = {"ok": False, "action": "error", "message": str(e)}
+        with _update_lock:
+            _update_state["running"] = False
+            _update_state["result"] = res
+
+    threading.Thread(target=_work, daemon=True).start()
+    return jsonify({"ok": True, "started": True})
+
+
+@app.route("/api/update/state", methods=["GET"])
+def update_state():
+    with _update_lock:
+        return jsonify({"ok": True, **_update_state})
+
+
+@app.route("/api/youtube/channel_from_video", methods=["POST"])
+def youtube_channel_from_video():
+    """Resolve ANY pasted YouTube link to the artist's CHANNEL URL.
+
+    Channel links are normalized in place; a video link (watch / youtu.be /
+    shorts) is resolved via one flat metadata fetch. The UI calls this while
+    adding an artist so the search zone (youtube_channels) can be set at
+    add-time."""
+    import re as _re
+    from core import youtube as yt_mod
+    data = request.get_json(force=True, silent=True) or {}
+    url = (data.get("url") or "").strip()
+    if not url:
+        return jsonify({"ok": False, "message": "No url"}), 400
+    ch = yt_mod.normalize_channel_input(url)
+    if ch:
+        return jsonify({"ok": True, "channel": ch})
+    m = _re.search(r"(?:v=|youtu\.be/|shorts/|embed/)([A-Za-z0-9_-]{11})", url)
+    if not m:
+        return jsonify({"ok": False,
+                        "message": "Не похоже на ссылку YouTube "
+                                   "(канал или видео)"}), 400
+    channel = yt_mod.fetch_video_channel(m.group(1), cfg_mod.load_config())
+    if not channel:
+        return jsonify({"ok": False,
+                        "message": "Не удалось определить канал видео"}), 502
+    return jsonify({"ok": True, "channel": channel})
 
 
 @app.route("/api/scan", methods=["POST"])
@@ -412,6 +577,11 @@ def _background_metadata_update(only_name=None):
     """Return a zero-arg callable that resolves one artist (or the whole
     library) and persists results. Runs inside the background job worker."""
     def _run():
+        # Runs immediately, even during a scan: the write phase of
+        # update_library_metadata re-reads the library and merges under the
+        # locks, so it cannot clobber the scan's syncs. Waiting here was a
+        # trap — a stuck "running" flag (a crashed scan) stalled every added
+        # artist for an hour.
         c = cfg_mod.load_config()
         lib_mod.update_library_metadata(c, only_name=only_name)
     return _run
@@ -421,6 +591,19 @@ def _background_files_check():
     """Zero-arg callable that re-checks files on disk and auto-sorts folders."""
     def _run():
         c = cfg_mod.load_config()
+        # First: bring every artist's physical folder in line with the config
+        # (self-heal missed category moves, merge re-download duplicates).
+        try:
+            lib_mod.reconcile_artists_files(c)
+        except Exception:
+            status.log.exception("Artist folder reconciliation failed")
+        # Then the full repair pass: same-named track dedup in the tree and
+        # same-named file dedup on disk (full album wins, newest fallback),
+        # DB rows re-pointed at the kept files.
+        try:
+            lib_mod.repair_library_files(c)
+        except Exception:
+            status.log.exception("Library repair failed")
         lib_mod.check_library_files(c)
     return _run
 
@@ -429,8 +612,8 @@ def _background_files_check():
 def update_library():
     data = request.get_json(force=True, silent=True) or {}
     only = (data.get("artist") or request.args.get("artist") or "").strip() or None
-    if status.status["running"]:
-        return jsonify({"ok": False, "message": "Scan already running"}), 409
+    # No 409 while a scan runs: resolve jobs are safe to run concurrently
+    # (their write phase re-reads and merges under the locks).
     job_id = jobs_mod.submit(
         "resolve", only or "", _background_metadata_update(only_name=only)
     )
@@ -549,6 +732,15 @@ def youtube_check():
     c = cfg_mod.load_config()
     try:
         res = yt_mod.downloader_check(c)
+        # Pin the working proxy scheme so downloads reuse it without re-testing
+        # (MASQUE/WARP: socks5h vs plain socks5 is decided empirically here).
+        used = res.get("proxy_used")
+        if res.get("ok") and (c.get("youtube_proxy") or "").strip() and used:
+            scheme = yt_mod._proxy_scheme_of(used)
+            if scheme and (c.get("youtube_proxy_scheme") or "auto") != scheme:
+                c2 = cfg_mod.load_config()
+                c2["youtube_proxy_scheme"] = scheme
+                cfg_mod.save_config(c2)
         return jsonify({"ok": res.get("ok"), "result": res})
     except Exception as e:
         log.exception("YouTube check failed")
@@ -825,18 +1017,68 @@ def get_translation(lang):
     return jsonify(translations)
 
 
+def _port_free(port, attempts=10):
+    """True when the port can be bound right now (retry ~10 s: an update
+    restart releases it within a second, TIME_WAIT edges settle)."""
+    import socket as _socket
+    for _ in range(max(1, attempts)):
+        probe = _socket.socket()
+        try:
+            probe.bind(("0.0.0.0", port))
+            return True
+        except OSError:
+            time.sleep(1)
+        finally:
+            try:
+                probe.close()
+            except OSError:
+                pass
+    return False
+
+
 if __name__ == "__main__":
     threading.Thread(target=_scheduler, daemon=True).start()
+
+    def _tag_backfill():
+        # «Прогон по всем существующим»: bring already-downloaded files up to
+        # par (artist in ID3 metadata) once the server is up.
+        time.sleep(2.0)
+        try:
+            from core import tags as tags_mod
+            tags_mod.backfill_tags()
+        except Exception as e:
+            log.warning("Startup tag backfill failed: %s", e)
+
+    threading.Thread(target=_tag_backfill, daemon=True).start()
     port = int(os.environ.get("PORT", 5000))
 
-    def _open_browser():
-        time.sleep(1.5)
-        try:
-            webbrowser.open(f"http://127.0.0.1:{port}/")
-        except Exception:
-            pass
+    # Bind BEFORE the tray icon is created: a doomed second instance (e.g.
+    # spawned by an update restart racing the old process) must not leave
+    # an extra tray icon behind.
+    if not _port_free(port):
+        log.warning("Порт %s занят — MuseNest уже запущен; выхожу", port)
+        sys.exit(0)
 
-    threading.Thread(target=_open_browser, daemon=True).start()
+    # No auto-open of the site: the tray icon's left click (or «Открыть
+    # MuseNest») is what summons the dispatcher, on demand.
+
+    # Windows: the app lives in the system tray — the dispatcher page does
+    # not have to stay open. Without pystray/Pillow (or on headless hosts)
+    # the old console behaviour simply continues.
+    if os.name == "nt":
+        try:
+            from core import tray as tray_mod
+
+            def _exit_app():
+                log.info("Shutting down MuseNest from the tray…")
+                threading.Timer(0.5, lambda: os._exit(0)).start()
+
+            if tray_mod.start(port, on_exit=_exit_app):
+                log.info("MuseNest свёрнут в трей — откройте иконку, чтобы "
+                         "вернуть интерфейс")
+        except Exception as e:
+            log.warning("Tray mode failed (%s) — console mode", e)
+
     log.info("Starting server on http://127.0.0.1:%s/", port)
     try:
         # Bind to 0.0.0.0 so the host preview proxy can reach the app.

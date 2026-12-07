@@ -1,4 +1,5 @@
 import os
+import re
 import json
 import logging
 from . import config as cfg_mod
@@ -132,6 +133,519 @@ def update_track_status(artist_name, album_name, track_id, downloaded=None, no_m
 
 
 @_serialized
+def _artist_root(save_folder, sanitized, genre):
+    parts = [save_folder] + [p.strip() for p in (genre or "").split("/")
+                             if p.strip()] + [sanitized]
+    return os.path.abspath(os.path.join(*parts))
+
+
+def _map_artist_dirs(save_folder):
+    """One walk over the library: artist folder name (lowercase) -> paths.
+
+    Only up to 3 levels below the save folder are considered — that matches
+    how genre trees are laid out and keeps the walk cheap."""
+    out = {}
+    sf = os.path.abspath(save_folder)
+    for root, dirs, _files in os.walk(sf):
+        if root == sf:
+            continue
+        depth = os.path.relpath(root, sf).count(os.sep)
+        if depth > 3:
+            dirs[:] = []
+            continue
+        out.setdefault(os.path.basename(root).lower(),
+                       []).append(os.path.abspath(root))
+    return out
+
+
+def _merge_tree(src_dir, dst_dir):
+    """Move every file from src_dir into dst_dir, preserving the layout.
+
+    A file that already exists at the destination is a duplicate (e.g. the
+    track was re-downloaded into the new category before the old copy was
+    moved): the NEWER file wins, the outdated one is dropped."""
+    import shutil
+    moved = 0
+    for root, dirs, files in os.walk(src_dir):
+        rel = os.path.relpath(root, src_dir)
+        tgt = os.path.join(dst_dir, rel) if rel != "." else dst_dir
+        for f in files:
+            if f.startswith("."):
+                continue
+            os.makedirs(tgt, exist_ok=True)
+            s = os.path.join(root, f)
+            d = os.path.join(tgt, f)
+            try:
+                if os.path.exists(d):
+                    if os.path.getmtime(s) > os.path.getmtime(d):
+                        os.replace(s, d)
+                        moved += 1
+                    else:
+                        os.remove(s)
+                else:
+                    shutil.move(s, d)
+                    moved += 1
+            except OSError:
+                pass
+    return moved
+
+
+def _prune_tree_upward(src_dir, save_folder):
+    """Remove the emptied source tree bottom-up (empty album dirs first),
+    then the artist/genre dirs and any empty parents up to save_folder."""
+    for root, dirs, _files in os.walk(src_dir, topdown=False):
+        try:
+            if not os.listdir(root):
+                os.rmdir(root)
+        except OSError:
+            pass
+    d = src_dir
+    while d != os.path.abspath(save_folder):
+        try:
+            if os.path.exists(d) and os.listdir(d):
+                break
+            if os.path.exists(d):
+                os.rmdir(d)
+            d = os.path.dirname(d)   # already gone -> keep climbing
+        except OSError:
+            break
+
+
+def _relocate_artist(cfg, artist_name, new_genre, dir_map=None,
+                     old_genre=None):
+    """Move every folder named after ``artist_name`` into the canonical
+    location for ``new_genre``: preserve the album layout, merge duplicates
+    (newer file wins), rewrite tracks.db paths, prune emptied directories.
+
+    Sources are located by walking the save folder — the move works even
+    when ``old_genre`` in the config does not match the disk. Idempotent:
+    the folder already in place -> nothing happens."""
+    import shutil
+    import sqlite3
+    from . import db as db_mod
+
+    zeros = {"moved": 0, "db_updated": 0, "dirs_removed": 0}
+    save_folder = cfg.get("save_folder", "downloads")
+    if not os.path.isdir(save_folder):
+        return zeros
+    sanitized = sanitize_name(artist_name)
+    if not sanitized:
+        return zeros
+
+    new_root = _artist_root(save_folder, sanitized, new_genre)
+
+    # Folders that legitimately belong to SOME config artist are never
+    # sources: same-named artists in different genres must not steal each
+    # other's files.
+    taken = set()
+    for a in cfg.get("artists", []):
+        if isinstance(a, dict) and a.get("name"):
+            taken.add(_artist_root(save_folder, sanitize_name(str(a["name"])),
+                                   a.get("genre_path") or ""))
+
+    if dir_map is None:
+        dir_map = _map_artist_dirs(save_folder)
+    sources = [p for p in dir_map.get(sanitized.lower(), [])
+               if p != new_root and p not in taken and os.path.isdir(p)]
+    if not sources:
+        return zeros
+
+    moved = 0
+    for src in sources:
+        moved += _merge_tree(src, new_root)
+        _prune_tree_upward(src, save_folder)
+
+    # tracks.db: rewrite stored paths that pointed into the moved folders.
+    db_updated = 0
+    old_roots = set()
+    if (old_genre or "").strip() and (new_genre or "").strip():
+        old_roots.add(_artist_root(save_folder, sanitized, old_genre))
+    if (new_genre or "").strip():
+        old_roots.add(_artist_root(save_folder, sanitized, ""))
+    old_roots.discard(new_root)
+    try:
+        conn = sqlite3.connect(db_mod.DB_PATH)
+        c = conn.cursor()
+        c.execute("SELECT id, filepath FROM tracks WHERE filepath IS NOT NULL")
+        for rid, fpath in c.fetchall():
+            try:
+                p_abs = os.path.abspath(fpath)
+                hit = None
+                for src in sources:
+                    if p_abs.startswith(src + os.sep) or p_abs == src:
+                        hit = os.path.join(new_root,
+                                           os.path.relpath(p_abs, src))
+                        break
+                if hit is None and old_roots:
+                    # Self-heal stale rows: the file is gone from the stored
+                    # (old) path but exists at the new canonical location.
+                    for old_r in old_roots:
+                        if ((p_abs.startswith(old_r + os.sep) or p_abs == old_r)
+                                and not os.path.exists(p_abs)):
+                            cand = os.path.join(
+                                new_root, os.path.relpath(p_abs, old_r))
+                            if os.path.exists(cand):
+                                hit = cand
+                            break
+                if hit is not None:
+                    c.execute("UPDATE tracks SET filepath=? WHERE id=?",
+                              (hit, rid))
+                    db_updated += 1
+            except Exception:
+                continue
+        conn.commit()
+        conn.close()
+    except Exception as e:
+        status.log.warning("Не удалось обновить пути в базе: %s", e)
+
+    status.log.info("Перенос папки артиста «%s»: файлов %d, записей БД %d",
+                    artist_name, moved, db_updated)
+    return {"moved": moved, "db_updated": db_updated,
+            "dirs_removed": len(sources)}
+
+
+def move_artist_files(cfg, artist_name, old_genre=None, new_genre=None):
+    """Physically move an artist's folder when their category changes.
+
+    The UI category (config genre_path) used to drift from the disk: files
+    stayed where they were downloaded while the card moved on, and the next
+    scan re-downloaded everything into the new folder leaving duplicates in
+    both places. This moves EVERY artist folder found under the save folder
+    (any genre level) into the canonical location for the new genre."""
+    return _relocate_artist(cfg, artist_name, new_genre, old_genre=old_genre)
+
+
+def reconcile_artists_files(cfg):
+    """Bring EVERY config artist's folder in line with their genre_path.
+
+    Runs as part of the files-check job: even if a category change missed the
+    physical move (an old UI page in the browser, a folder-level drag), the
+    next check relocates the folders, merges re-downloaded duplicates (the
+    newer file wins) and prunes the emptied directories."""
+    zeros = {"moved": 0, "db_updated": 0, "dirs_removed": 0}
+    save_folder = cfg.get("save_folder", "downloads")
+    if not os.path.isdir(save_folder):
+        return zeros
+    dir_map = _map_artist_dirs(save_folder)
+    if not dir_map:
+        return zeros
+    total = dict(zeros)
+    seen = set()
+    for a in cfg.get("artists", []):
+        if not (isinstance(a, dict) and a.get("name")):
+            continue
+        name = str(a["name"]).strip()
+        key = name.lower()
+        if not name or key in seen:
+            continue
+        seen.add(key)
+        res = _relocate_artist(cfg, name, a.get("genre_path") or "",
+                               dir_map=dir_map)
+        for k in total:
+            total[k] += res.get(k, 0)
+    return total
+
+
+def move_genre_folder(cfg, old_path, new_path):
+    """Physically relocate a whole category folder (folder drag&drop).
+
+    Moves ``save_folder/<old_path>`` to ``save_folder/<new_path>`` preserving
+    the inner artist/album layout, rewrites tracks.db paths, merges into an
+    existing target (the newer file wins) and prunes emptied parents."""
+    import shutil
+    import sqlite3
+    from . import db as db_mod
+
+    zeros = {"moved": 0, "db_updated": 0, "dirs_removed": 0}
+    save_folder = os.path.abspath(cfg.get("save_folder", "downloads"))
+    if not os.path.isdir(save_folder):
+        return zeros
+
+    def _parts(p):
+        return [s.strip() for s in str(p or "").replace("\\", "/").split("/")
+                if s.strip()]
+
+    src_parts, dst_parts = _parts(old_path), _parts(new_path)
+    if not src_parts or not dst_parts or src_parts == dst_parts:
+        return zeros
+    src_dir = os.path.abspath(os.path.join(save_folder, *src_parts))
+    dst_dir = os.path.abspath(os.path.join(save_folder, *dst_parts))
+    inside = (os.path.commonpath([save_folder, src_dir]) == save_folder
+              and os.path.commonpath([save_folder, dst_dir]) == save_folder)
+    if (not inside or src_dir == save_folder or dst_dir == save_folder
+            or src_dir == dst_dir or not os.path.isdir(src_dir)):
+        return zeros
+
+    moved = 0
+    if not os.path.exists(dst_dir):
+        os.makedirs(os.path.dirname(dst_dir), exist_ok=True)
+        try:
+            shutil.move(src_dir, dst_dir)
+            for _r, _d, fs in os.walk(dst_dir):
+                moved += len([f for f in fs if not f.startswith(".")])
+        except OSError:
+            return zeros
+    else:
+        moved = _merge_tree(src_dir, dst_dir)
+    _prune_tree_upward(src_dir, save_folder)
+
+    # tracks.db: rewrite stored paths that pointed into the moved folder.
+    db_updated = 0
+    try:
+        conn = sqlite3.connect(db_mod.DB_PATH)
+        c = conn.cursor()
+        c.execute("SELECT id, filepath FROM tracks WHERE filepath IS NOT NULL")
+        for rid, fpath in c.fetchall():
+            try:
+                p_abs = os.path.abspath(fpath)
+                if p_abs.startswith(src_dir + os.sep) or p_abs == src_dir:
+                    c.execute("UPDATE tracks SET filepath=? WHERE id=?",
+                              (os.path.join(dst_dir,
+                                            os.path.relpath(p_abs, src_dir)),
+                               rid))
+                    db_updated += 1
+            except Exception:
+                continue
+        conn.commit()
+        conn.close()
+    except Exception as e:
+        status.log.warning("Не удалось обновить пути в базе: %s", e)
+
+    status.log.info("Перенос папки категории «%s» → «%s»: файлов %d, "
+                    "записей БД %d", old_path, new_path, moved, db_updated)
+    return {"moved": moved, "db_updated": db_updated, "dirs_removed": 1}
+
+
+def repair_library_files(cfg):
+    """«Кнопка сканирования папки чинит всё»: apply the dedup rules to an
+    EXISTING library without any source access.
+
+    1. Same-named tracks per artist in the tree (0.5.41): releases like
+       «Wretched and Divine» / «…: Ultimate Edition» still carrying the
+       same song twice lose the extra copies (full album > single).
+    2. Same-named files per artist on disk: a track may exist in two album
+       folders (the original album AND the Ultimate Edition copy). The
+       keeper is the file in the album the (deduped) tree says the track
+       lives in; otherwise the newest one. The rest is deleted and the
+       tracks.db rows are re-pointed at the keeper — no pointless
+       re-downloads afterwards.
+    3. Stop-list cleanup: tracks whose NAME matches the user's blacklist
+       (слowed/karaoke…) or which are vocal-stripped variants (0.5.32) and
+       were downloaded before these rules existed are DELETED — the file,
+       the tracks.db row (so the track becomes eligible for a clean
+       re-download) and the tree status is reset for a future download."""
+    import sqlite3
+    from . import db as db_mod
+    from . import qualifiers
+
+    stats = {"tracks_deduped": 0, "files_deduped": 0, "db_updated": 0}
+    stats["blacklist_deleted"] = 0
+    save_folder = cfg.get("save_folder", "downloads")
+    blacklist_l = [b.lower().strip()
+                   for b in (cfg.get("blacklist") or []) if b and b.strip()]
+
+    def _name_blacklisted(title):
+        if not blacklist_l:
+            return False
+        t_l = str(title or "").lower()
+        return any(b in t_l for b in blacklist_l)
+
+    def _vocal_stripped_variant(full_name, artist_name):
+        """A qualifier-bracketed name whose base song is NOT itself
+        voiceless: «Song (Karaoke Version)» is a variant of «Song»."""
+        base = re.sub(r"\(.*?\)|\[.*?\]", " ",
+                      str(full_name or "")).strip()
+        if not base or base == full_name:
+            return False
+        return qualifiers.analyze(full_name, base,
+                                  artist_name)["drop"]
+
+    with _LIB_LOCK:
+        lib = load_library()
+        for art in lib.get("artists", []):
+            albums = art.get("albums", [])
+            drop = set()
+            names_seen = set()
+            for alb in sorted(albums,
+                              key=lambda x: 0
+                              if x.get("album_type") == "album" else 1):
+                for trk in alb.get("tracks", []):
+                    key = sanitize_name(trk.get("name") or "").lower()
+                    if not key:
+                        continue
+                    if key in names_seen:
+                        drop.add(str(trk.get("id")))
+                        continue
+                    names_seen.add(key)
+            if drop:
+                for alb in albums:
+                    alb["tracks"] = [t for t in alb.get("tracks", [])
+                                     if str(t.get("id")) not in drop]
+                stats["tracks_deduped"] += len(drop)
+                status.log.info("Дедуп дерева: у «%s» удалено %d дублей "
+                                "треков", art.get("name"), len(drop))
+        if stats["tracks_deduped"]:
+            save_library(lib)
+
+    if not os.path.isdir(save_folder):
+        return stats
+
+    dir_map = _map_artist_dirs(save_folder)
+    conn = None
+    try:
+        conn = sqlite3.connect(db_mod.DB_PATH)
+        cur = conn.cursor()
+        for a in cfg.get("artists", []):
+            if not (isinstance(a, dict) and a.get("name")):
+                continue
+            name = str(a["name"]).strip()
+            sanitized = sanitize_name(name)
+            if not sanitized:
+                continue
+            dirs_ = [p for p in dir_map.get(sanitized.lower(), [])
+                     if os.path.isdir(p)]
+            if not dirs_:
+                continue
+            art_lib = next((x for x in lib.get("artists", [])
+                            if str(x.get("name") or "").lower()
+                            == name.lower()), None)
+            album_of = {}
+            for alb in (art_lib or {}).get("albums", []):
+                for trk in alb.get("tracks", []):
+                    album_of.setdefault(
+                        sanitize_name(trk.get("name") or "").lower(),
+                        sanitize_name(alb.get("name") or "").lower())
+            canonical = _artist_root(save_folder, sanitized,
+                                     a.get("genre_path") or "")
+            groups = {}
+            for d in dirs_:
+                for root, _ds, fs in os.walk(d):
+                    for f in fs:
+                        if f.lower().endswith(".mp3"):
+                            groups.setdefault(f.lower(),
+                                              []).append(os.path.join(root, f))
+            for key, paths in sorted(groups.items()):
+                if len(paths) < 2:
+                    continue
+                keeper = None
+                # groups are keyed by FILENAME, the tree by TRACK NAME —
+                # strip the extension before the lookup.
+                name_key = key[:-4] if key.endswith(".mp3") else key
+                album = album_of.get(name_key)
+                if album:
+                    # Case-insensitive: the tree stores a lowercased album
+                    # name, the disk keeps its real casing.
+                    want_l = os.path.join(canonical, album).lower() + os.sep
+                    for p in paths:
+                        if os.path.dirname(p).lower() + os.sep == want_l:
+                            keeper = p
+                            break
+                if keeper is None:
+                    in_canon = [p for p in paths
+                                if os.path.dirname(p) == canonical
+                                or os.path.dirname(p).startswith(
+                                    canonical + os.sep)]
+                    pool = in_canon or paths
+                    try:
+                        keeper = max(pool, key=os.path.getmtime)
+                    except OSError:
+                        keeper = pool[0]
+                for p in sorted(paths):
+                    if p == keeper:
+                        continue
+                    try:
+                        os.remove(p)
+                        stats["files_deduped"] += 1
+                        cur.execute("UPDATE tracks SET filepath=? "
+                                    "WHERE filepath=?", (keeper, p))
+                        if cur.rowcount and cur.rowcount > 0:
+                            stats["db_updated"] += cur.rowcount
+                        status.log.info("Дубликат файла удалён: %s "
+                                        "(оставлен %s)", p, keeper)
+                    except OSError as e:
+                        status.log.warning("Не удалось удалить дубликат "
+                                           "%s: %s", p, e)
+            for d in dirs_:
+                _prune_tree_upward(d, save_folder)
+        conn.commit()
+    except Exception as e:
+        status.log.warning("Очистка дубликатов не удалась: %s", e)
+    finally:
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+    # ---- 3. Stop-list cleanup: already-downloaded tracks whose names the
+    # stop lists would refuse today (the user just added «slowed» or the
+    # karaoke rule came later) are deleted: the file AND the tracks.db row,
+    # so a clean version may be re-downloaded later (the tree status resets
+    # with the row gone).
+    deleted_rows = 0
+    try:
+        conn = sqlite3.connect(db_mod.DB_PATH)
+        cur = conn.cursor()
+        cur.execute("SELECT id, artist, track, filepath FROM tracks")
+        for rid, artist, track, fpath in cur.fetchall():
+            full = str(track or "")
+            if not (_name_blacklisted(full)
+                    or _vocal_stripped_variant(full, artist)):
+                continue
+            try:
+                if fpath and os.path.exists(fpath):
+                    os.remove(fpath)
+                    _prune_tree_upward(
+                        os.path.dirname(fpath), save_folder)
+            except OSError as e:
+                status.log.warning("Не удалось удалить файл стоп-листа "
+                                   "%s: %s", fpath, e)
+            cur.execute("DELETE FROM tracks WHERE id=?", (rid,))
+            deleted_rows += 1
+            status.log.info("Стоп-лист (уже скачан, удалён): %s — %s",
+                            artist, full)
+        conn.commit()
+    except Exception as e:
+        status.log.warning("Очистка стоп-лист-треков не удалась: %s", e)
+    finally:
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
+    stats["blacklist_deleted"] = deleted_rows
+    if deleted_rows:
+        try:
+            with _LIB_LOCK:
+                lib = load_library()
+                changed = False
+                for art in lib.get("artists", []):
+                    for alb in art.get("albums", []):
+                        for trk in alb.get("tracks", []):
+                            full = str(trk.get("name") or "")
+                            if (_name_blacklisted(full)
+                                    or _vocal_stripped_variant(
+                                        full, art.get("name"))):
+                                if (trk.get("downloaded")
+                                        or trk.get("no_match")
+                                        or trk.get("error_code")):
+                                    trk["downloaded"] = False
+                                    trk["no_match"] = False
+                                    trk["error_code"] = ""
+                                    changed = True
+                if changed:
+                    save_library(lib)
+        except Exception:
+            pass
+    if stats["files_deduped"] or stats["tracks_deduped"] \
+            or stats["blacklist_deleted"]:
+        status.log.info("Очистка завершена: дублей треков %d, файлов %d, "
+                        "записей БД %d, стоп-лист удалено %d",
+                        stats["tracks_deduped"], stats["files_deduped"],
+                        stats["db_updated"], stats["blacklist_deleted"])
+    return stats
+
+
 def check_library_files(cfg, lib=None):
     if lib is None:
         lib = load_library()
@@ -290,8 +804,13 @@ def check_library_files(cfg, lib=None):
     return lib
 
 
-@_serialized
 def update_library_metadata(cfg, only_name=None):
+    # NOTE: not @_serialized on purpose. This function spends minutes in
+    # network I/O (album + track fetching); holding the global update lock
+    # the whole time blocked scan's sync_artist_to_library, which stalled
+    # the whole scan ("перестал мониторить на альбомы"). The lock is taken
+    # only around the final write phase, and the library is re-read there
+    # so nothing fetched concurrently by the scan is clobbered.
     lib = load_library()
     
     # Store existing ignored, no_match, and error_code status to preserve them
@@ -337,7 +856,11 @@ def update_library_metadata(cfg, only_name=None):
             entry_id = artist_entry.get("id")
             entry_name = artist_entry.get("name", "")
             spotify_name = artist_entry.get("spotify_name")
-            entry_source = artist_entry.get("source", "deezer")
+            entry_source = cfg_mod.artist_source_for_entry(artist_entry, cfg)
+            # The resolved source drives the lookups below, but the config
+            # write-back keeps the user's raw choice: "auto" must keep
+            # following the global music_source, not freeze into a platform.
+            raw_source = artist_entry.get("source", "auto")
             saved_spotify_id = artist_entry.get("spotify_id")
             saved_deezer_id = artist_entry.get("deezer_id")
             saved_yandex_id = artist_entry.get("yandex_id")
@@ -346,7 +869,8 @@ def update_library_metadata(cfg, only_name=None):
             entry_id = None
             entry_name = str(artist_entry)
             spotify_name = None
-            entry_source = "deezer"
+            entry_source = cfg_mod.artist_source_for_entry(None, cfg)
+            raw_source = "auto"
             saved_spotify_id = None
             saved_deezer_id = None
             saved_yandex_id = None
@@ -619,46 +1143,66 @@ def update_library_metadata(cfg, only_name=None):
         resolved_artists_for_config.append({
             "id": saved_spotify_id or saved_zvuk_id or saved_deezer_id or spot_artist,
             "name": spot_artist,
-            "source": entry_source,
+            "source": raw_source,
             "downloader": (artist_entry.get("downloader") or "") if isinstance(artist_entry, dict) else "",
             "spotify_name": spot_artist if saved_spotify_id else None,
             "spotify_id": saved_spotify_id,
             "deezer_id": saved_deezer_id,
             "yandex_id": saved_yandex_id,
             "zvuk_id": saved_zvuk_id,
+            "youtube_channels": (artist_entry.get("youtube_channels") or []) if isinstance(artist_entry, dict) else [],
             "genre_path": artist_entry.get("genre_path", "") if isinstance(artist_entry, dict) else "",
         })
 
-    if only:
-        if not new_artists:
-            status.status["current_stage"] = "✅ Завершено"
-            return lib
-        node = new_artists[0]
+    if only and not new_artists:
+        status.status["current_stage"] = "✅ Завершено"
+        return lib
+
+    # --- write phase (short, under both locks) ------------------------------
+    # Re-read library.json under _LIB_LOCK: the network phase above ran
+    # lock-free and the scan may have synced artists meanwhile — the
+    # load→merge→save sequence must be atomic against sync_artist_to_library
+    # or a scan's sync could be lost.
+    with _UPDATE_LOCK, _LIB_LOCK:
+        lib = load_library()
+        by_name = {}
+        for node in new_artists:
+            by_name[str(node.get("name") or "").strip().lower()] = node
         merged = []
-        replaced = False
+        seen = set()
         for art in lib.get("artists", []):
-            if str(art.get("name") or "").strip().lower() == str(node.get("name") or "").strip().lower():
-                merged.append(node)
-                replaced = True
+            nm = str(art.get("name") or "").strip().lower()
+            if nm in by_name:
+                merged.append(by_name[nm])
+                seen.add(nm)
             else:
                 merged.append(art)
-        if not replaced:
-            merged.append(node)
+        for nm, node in by_name.items():
+            if nm not in seen:
+                merged.append(node)
+        if not only:
+            # A full refresh mirrors the monitored set: artists removed from
+            # the config leave the library too (the old wholesale replace did
+            # this implicitly).
+            merged = [art for art in merged
+                      if str(art.get("name") or "").strip().lower() in by_name]
         lib["artists"] = merged
-        target = str(node.get("name") or only).strip().lower()
+        save_library(lib)
+
+        resolved_by_name = {}
+        for ra in resolved_artists_for_config:
+            resolved_by_name[str(ra.get("name") or "").strip().lower()] = ra
         for i, a in enumerate(cfg.get("artists", [])):
-            if isinstance(a, dict) and str(a.get("name") or "").strip().lower() == target:
-                cfg["artists"][i].update(resolved_artists_for_config[0])
-                break
+            if not isinstance(a, dict):
+                continue
+            ra = resolved_by_name.get(str(a.get("name") or "").strip().lower())
+            if ra:
+                cfg["artists"][i].update(ra)
         cfg_mod.save_config(cfg)
-    else:
-        cfg["artists"] = resolved_artists_for_config
-        cfg_mod.save_config(cfg)
-        lib["artists"] = new_artists
 
     status.status["current_stage"] = "Сеть: локальная сверка файлов..."
     check_library_files(cfg, lib)
-    
+
     # Restore idle/completed state
     status.status["current_stage"] = "✅ Завершено"
     return lib
@@ -699,7 +1243,7 @@ def sync_artist_to_library(spot_artist, artist_id, albums, src, cfg):
                 spotify_id = artist_id
                 
         # Find if this artist already has saved IDs in config
-        entry_source = "deezer"
+        entry_source = cfg_mod.artist_source_for_entry(None, cfg)
         downloader = ""
         genre_path = ""
         for a in cfg.get("artists", []):
@@ -712,7 +1256,7 @@ def sync_artist_to_library(spot_artist, artist_id, albums, src, cfg):
                     zvuk_id = a.get("zvuk_id")
                 if not yandex_id:
                     yandex_id = a.get("yandex_id")
-                entry_source = a.get("source", "deezer")
+                entry_source = cfg_mod.artist_source_for_entry(a, cfg)
                 downloader = a.get("downloader") or ""
                 genre_path = a.get("genre_path", "")
                 
@@ -782,6 +1326,32 @@ def sync_artist_to_library(spot_artist, artist_id, albums, src, cfg):
         for alb in albums:
             if alb["id"] in album_nodes_map:
                 artist_node["albums"].append(album_nodes_map[alb["id"]])
+
+        # One artist — one track per name: releases like «Wretched and
+        # Divine» / «…: Ultimate Edition» (or an album + its single) list
+        # the SAME songs under different ids. Full albums win over singles,
+        # otherwise the source order decides; duplicates are dropped so the
+        # tree and the downloads stay consistent.
+        drop_ids = set()
+        names_seen = set()
+        for alb in sorted(albums,
+                          key=lambda x: 0 if x.get("album_type") == "album"
+                          else 1):
+            node = album_nodes_map.get(alb["id"])
+            if not node:
+                continue
+            for trk in node.get("tracks", []):
+                key = sanitize_name(trk.get("name") or "").lower()
+                if not key:
+                    continue
+                if key in names_seen:
+                    drop_ids.add(str(trk.get("id")))
+                    continue
+                names_seen.add(key)
+        if drop_ids:
+            for node in artist_node["albums"]:
+                node["tracks"] = [t for t in node.get("tracks", [])
+                                  if str(t.get("id")) not in drop_ids]
                 
         new_artists = []
         replaced = False

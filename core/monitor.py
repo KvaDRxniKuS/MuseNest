@@ -4,7 +4,7 @@ import socket
 import datetime
 import random
 import threading
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import ThreadPoolExecutor, as_completed, wait as cf_wait
 
 from . import config as cfg_mod
 from . import source as src_mod
@@ -13,6 +13,9 @@ from . import matcher as mat_mod
 from . import db as db_mod
 from . import status
 from . import downloader as dl_mod
+from . import tags as tags_mod
+from . import covers as covers_mod
+from . import qualifiers
 
 # Set global socket timeout so yt-dlp requests don't hang forever
 socket.setdefaulttimeout(35)
@@ -100,11 +103,36 @@ def _zvuk_download(track_id, out_no_ext, album_name, artist_name, track_name, du
             "(высокое качество недоступно для текущей подписки/токена)",
             artist_name, track_name, got, quality)
     final = out_no_ext + ".mp3"
+    tags_mod.tag_mp3(final, artist_name, track_name, album_name,
+                     cover_url=covers_mod.get_cover_url(artist_name,
+                                                        album_name, cfg))
     db_mod.add_track(artist_name, track_name, track_id, track_id, final, dur)
     from . import library as lib_mod
     lib_mod.update_track_status(artist_name, album_name, track_id, downloaded=True, no_match=False, error_code="")
     status.inc("downloaded")
     return final
+
+
+def _artist_channels(spot_artist, cfg):
+    """The artist's configured YouTube channel(s) — the search zone.
+
+    Empty when the artist has none: the global YouTube search is then used
+    as before. The metadata page stays the source of truth for the catalog;
+    channels only constrain where the audio is looked for.
+    """
+    want = str(spot_artist or "").strip().casefold()
+    for a in cfg.get("artists", []):
+        if isinstance(a, dict) and str(a.get("name") or "").strip().casefold() == want:
+            raw = a.get("youtube_channels") or []
+            if isinstance(raw, str):
+                raw = [raw]
+            out = []
+            for ch in raw:
+                ch = str(ch or "").strip()
+                if ch:
+                    out.append(ch)
+            return out
+    return []
 
 
 def process_track(track, spot_artist, cfg, worker_id=1):
@@ -116,6 +144,22 @@ def process_track(track, spot_artist, cfg, worker_id=1):
     album_name = track.get("album_name", "Unknown Album")
     dur = track.get("duration_ms") or 0
     query = f"{spot_artist} {track_name}"
+
+    # Quick local filter check FIRST — before the Zvuk branch too: the
+    # Zvuk path used to download before the filter ran, so slowed/karaoke
+    # variants that the stop list would have refused were downloaded anyway.
+    blacklist_l = [b.lower().strip() for b in (cfg.get("blacklist") or []) if b and b.strip()]
+    query_l = query.lower()
+    if any(b in query_l for b in blacklist_l):
+        try:
+            from . import library as lib_mod
+            lib_mod.update_track_status(spot_artist, album_name, track["id"], downloaded=False, no_match=True, error_code="ERR-3")
+        except Exception:
+            pass
+        status.log.info("Filter error (ERR-3): %s - %s", spot_artist, track_name)
+        status.inc("failed")
+        set_thread_state(worker_id, "idle", "⚠️ Фильтр: " + track_name)
+        return
 
     # Decide where to get the audio. zvuk- ids can only be served by Zvuk;
     # otherwise the per-artist/global downloader decides (youtube default).
@@ -138,27 +182,27 @@ def process_track(track, spot_artist, cfg, worker_id=1):
             set_thread_state(worker_id, "searching", f"🔍 YouTube (после Zvuk): {track_name}")
             # fall through to the YouTube path below
 
-    # Quick local filter check: skip blacklisted words in track/query immediately
-    blacklist_l = [b.lower().strip() for b in (cfg.get("blacklist") or []) if b and b.strip()]
-    query_l = query.lower()
-    if any(b in query_l for b in blacklist_l):
-        try:
-            from . import library as lib_mod
-            lib_mod.update_track_status(spot_artist, album_name, track["id"], downloaded=False, no_match=True, error_code="ERR-3")
-        except Exception:
-            pass
-        status.log.info("Filter error (ERR-3): %s - %s", spot_artist, track_name)
-        status.inc("failed")
-        set_thread_state(worker_id, "idle", "⚠️ Фильтр: " + track_name)
-        return
-
     # Update global status stage with Artist and Album name
     status.status["current_stage"] = f"Скачивание: {spot_artist} — {album_name}"
 
     set_thread_state(worker_id, "searching", f"🔍 Поиск: {track_name}")
 
     try:
-        results = yt_mod.search_youtube(query, limit=15, cfg=cfg)
+        channels = _artist_channels(spot_artist, cfg)
+        if channels:
+            # The artist's own channels bound the search zone: no global
+            # fallback, so a lookalike upload from an unrelated channel can
+            # never be downloaded for this artist.
+            status.log.info("Поиск по каналу артиста (%d шт.) для %s - %s",
+                            len(channels), spot_artist, track_name)
+            results = yt_mod.search_in_channels(channels, track_name, spot_artist,
+                                                limit=20, cfg=cfg,
+                                                album_name=track.get("album_name"))
+            if not results:
+                status.log.warning("В каналах артиста %s ничего похожего на %r не найдено "
+                                   "(глобальный поиск отключён)", spot_artist, track_name)
+        else:
+            results = yt_mod.search_youtube(query, limit=15, cfg=cfg)
     except Exception as e:
         if _stopped():
             set_thread_state(worker_id, "idle", "Остановлено")
@@ -185,19 +229,20 @@ def process_track(track, spot_artist, cfg, worker_id=1):
         results, dur, track_name, spot_artist,
         cfg["blacklist"], cfg["duration_tolerance_sec"],
         cfg["fallback_to_closest"],
+        album_name=track.get("album_name"),
     )
     if not best:
         status.log.warning("No suitable YouTube match for %s - %s (Code: %s)",
                            spot_artist, track_name, err_code)
         status.inc("failed")
-        
+
         # Mark as no_match with the actual err_code from find_best_match
         try:
             from . import library as lib_mod
             lib_mod.update_track_status(spot_artist, album_name, track["id"], downloaded=False, no_match=True, error_code=err_code or "ERR-1")
         except Exception:
             pass
-            
+
         set_thread_state(worker_id, "idle", "⚠️ Нет совпадений")
         return
 
@@ -206,7 +251,7 @@ def process_track(track, spot_artist, cfg, worker_id=1):
         return
 
     album_name = track.get("album_name", "Unknown Album")
-    
+
     folder = _build_folder(cfg, spot_artist, album_name)
     base = _sanitize(track_name)
     out_no_ext = os.path.join(folder, base)
@@ -235,48 +280,81 @@ def process_track(track, spot_artist, cfg, worker_id=1):
         except Exception:
             pass
 
-    try:
-        yt_mod.download_audio(
-            best.get("webpage_url") or best.get("url"),
-            out_no_ext, cfg["audio_quality"],
-            progress_hook=_progress_hook,
-            cfg=cfg,
-        )
-        
+    # YouTube refuses particular videos ("This video is not available",
+    # region/embed blocks, takedowns) even though the TRACK exists — fall
+    # through to the next candidate from the ranked search results.
+    pool, _pool_err = mat_mod.rank_matches(
+        results, dur, track_name, spot_artist,
+        cfg["blacklist"], cfg["duration_tolerance_sec"],
+        cfg["fallback_to_closest"],
+        album_name=track.get("album_name"),
+    )
+    used = None
+    last_err = None
+    for cand in pool[:3]:
         if _stopped():
             set_thread_state(worker_id, "idle", "Остановлено")
             return
-        
-        final = out_no_ext + ".mp3"
-        db_mod.add_track(spot_artist, track_name, track["id"],
-                         best["id"], final, dur)
-
-        # Update status in library.json as well (success, clear errors)
         try:
-            from . import library as lib_mod
-            lib_mod.update_track_status(spot_artist, album_name, track["id"], downloaded=True, no_match=False, error_code="")
-        except Exception as le:
-            status.log.debug("Failed to update track downloaded status in library.json: %s", le)
+            if os.path.exists(out_no_ext + ".mp3"):
+                os.remove(out_no_ext + ".mp3")   # stale partial from a failed try
+        except OSError:
+            pass
+        try:
+            yt_mod.download_audio(
+                cand.get("webpage_url") or cand.get("url"),
+                out_no_ext, cfg["audio_quality"],
+                progress_hook=_progress_hook,
+                cfg=cfg,
+            )
+            used = cand
+            break
+        except Exception as e:
+            if _stopped():
+                set_thread_state(worker_id, "idle", "Остановлено")
+                return
+            last_err = e
+            status.log.warning("Кандидат %s не скачался для %s - %s (%s) — "
+                               "пробую следующий", cand.get("id"),
+                               spot_artist, track_name, e)
 
-        status.inc("downloaded")
-        status.log.info("Downloaded: %s - %s", spot_artist, track_name)
-        set_thread_state(worker_id, "idle", f"✅ Готово: {track_name}")
-    except Exception as e:
-        if _stopped():
-            set_thread_state(worker_id, "idle", "Остановлено")
-            return
+    if used is None:
         status.log.error("Download failed for %s - %s: %s",
-                         spot_artist, track_name, e)
+                         spot_artist, track_name, last_err)
         status.inc("failed")
-        
+
         # Mark as no_match with ERR-4 (Download Error)
         try:
             from . import library as lib_mod
             lib_mod.update_track_status(spot_artist, album_name, track["id"], downloaded=False, no_match=True, error_code="ERR-4")
         except Exception:
             pass
-            
-        set_thread_state(worker_id, "error", f"❌ Ошибка загрузки")
+
+        set_thread_state(worker_id, "error", "❌ Ошибка загрузки")
+        return
+
+    if _stopped():
+        set_thread_state(worker_id, "idle", "Остановлено")
+        return
+
+    final = out_no_ext + ".mp3"
+    tags_mod.tag_mp3(final, spot_artist, track_name, album_name,
+                     cover_url=covers_mod.get_cover_url(spot_artist,
+                                                        album_name, cfg),
+                     source_url=used.get("webpage_url") or used.get("url"))
+    db_mod.add_track(spot_artist, track_name, track["id"],
+                     used["id"], final, dur)
+
+    # Update status in library.json as well (success, clear errors)
+    try:
+        from . import library as lib_mod
+        lib_mod.update_track_status(spot_artist, album_name, track["id"], downloaded=True, no_match=False, error_code="")
+    except Exception as le:
+        status.log.debug("Failed to update track downloaded status in library.json: %s", le)
+
+    status.inc("downloaded")
+    status.log.info("Downloaded: %s - %s", spot_artist, track_name)
+    set_thread_state(worker_id, "idle", f"✅ Готово: {track_name}")
 
 
 def _force_one(tm, cfg, worker_id):
@@ -319,45 +397,77 @@ def _force_one(tm, cfg, worker_id):
 
         set_thread_state(worker_id, "searching", "🔍 Форс-поиск: " + track_name)
         try:
-            results = yt_mod.search_youtube(f"{spot_artist} {track_name}", limit=20, cfg=cfg)
+            channels = _artist_channels(spot_artist, cfg)
+            if channels:
+                status.log.info("Форс-поиск по каналу артиста (%d шт.) для %s - %s",
+                                len(channels), spot_artist, track_name)
+                results = yt_mod.search_in_channels(channels, track_name, spot_artist,
+                                                    limit=20, cfg=cfg,
+                                                    album_name=album_name)
+            else:
+                results = yt_mod.search_youtube(f"{spot_artist} {track_name}", limit=20, cfg=cfg)
         except Exception as e:
             msg = "Ошибка поиска: %s" % e
             if zvuk_error:
                 msg += " (Zvuk: %s)" % zvuk_error
             return {"ok": False, "track": track_name, "message": msg, "error_code": "ERR-5"}
         if not results:
-            msg = "YouTube: не найдено результатов"
+            msg = ("В каналах артиста ничего похожего не найдено "
+                   "(глобальный поиск отключён)" if channels
+                   else "YouTube: не найдено результатов по запросу «%s»" % (
+                       f"{spot_artist} {track_name}",))
             if zvuk_error:
                 msg += " (Zvuk: %s)" % zvuk_error
             return {"ok": False, "track": track_name, "message": msg, "error_code": "ERR-1"}
 
-        best, err_code = mat_mod.find_best_match(
+        pool, err_code = mat_mod.rank_matches(
             results, dur, track_name, spot_artist,
             cfg.get("blacklist", []), cfg.get("duration_tolerance_sec", 15),
             cfg.get("fallback_to_closest", False),
+            album_name=album_name,
         )
-        if not best:
-            # Forced mode: still attempt the first hit instead of failing the match step.
-            best = results[0]
+        if not pool:
+            # Forced mode: still attempt the first hits instead of failing the match step.
+            pool = results[:3]
 
         set_thread_state(worker_id, "downloading", "⬇️ Форс: " + track_name)
-        try:
-            yt_mod.download_audio(
-                best.get("webpage_url") or best.get("url"),
-                out_no_ext, cfg.get("audio_quality", "320"), cfg=cfg,
-            )
-            final = out_no_ext + ".mp3"
-            db_mod.add_track(spot_artist, track_name, track_id, best.get("id", ""), final, dur)
-            lib_mod.update_track_status(spot_artist, album_name, track_id, downloaded=True, no_match=False, error_code="")
-            status.inc("downloaded")
-            return {"ok": True, "track": track_name, "message": "Скачано (в обход Zvuk)", "error_code": ""}
-        except Exception as e:
+        used = None
+        last_err = None
+        for cand in pool[:3]:
+            try:
+                if os.path.exists(out_no_ext + ".mp3"):
+                    os.remove(out_no_ext + ".mp3")   # stale partial
+            except OSError:
+                pass
+            try:
+                yt_mod.download_audio(
+                    cand.get("webpage_url") or cand.get("url"),
+                    out_no_ext, cfg.get("audio_quality", "320"), cfg=cfg,
+                )
+                used = cand
+                break
+            except Exception as e:
+                last_err = e
+                status.log.warning("Форс: кандидат %s не скачался для %s - %s "
+                                   "(%s) — пробую следующий", cand.get("id"),
+                                   spot_artist, track_name, e)
+        if used is None:
             lib_mod.update_track_status(spot_artist, album_name, track_id, downloaded=False, no_match=False, error_code="ERR-4")
             status.inc("failed")
-            msg = str(e)
+            msg = str(last_err) if last_err else "не найдено подходящих результатов"
             if zvuk_error:
                 msg += " (Zvuk: %s)" % zvuk_error
             return {"ok": False, "track": track_name, "message": msg, "error_code": "ERR-4"}
+
+        final = out_no_ext + ".mp3"
+        tags_mod.tag_mp3(final, spot_artist, track_name, album_name,
+                         cover_url=covers_mod.get_cover_url(spot_artist,
+                                                            album_name, cfg),
+                         source_url=used.get("webpage_url") or used.get("url"))
+        db_mod.add_track(spot_artist, track_name, track_id, used.get("id", ""), final, dur)
+        lib_mod.update_track_status(spot_artist, album_name, track_id, downloaded=True, no_match=False, error_code="")
+        status.inc("downloaded")
+        return {"ok": True, "track": track_name, "message": "Скачано (в обход Zvuk)", "error_code": ""}
 
     try:
         res = _run()
@@ -378,29 +488,181 @@ def _force_one(tm, cfg, worker_id):
 def force_download_tracks(tasks, cfg, worker_id=1):
     """Force-download a list of track tasks (built by library.collect_download_tasks).
 
-    Runs sequentially in a background job and returns the per-track results so
-    the caller can surface the real downloader error to the user.
+    Runs in a background job and returns the per-track results *in task order*
+    so the caller can surface the real downloader error to the user. Tasks run
+    concurrently on ``download_threads`` pool workers (the same threads the
+    scan uses), each labeled with its own worker id in the UI.
     """
-    results = []
+    tasks = list(tasks or [])
+    results = [None] * len(tasks)
+    workers = max(1, int(cfg.get("download_threads", 4) or 1))
+    pool = None
     try:
-        for tm in tasks or []:
-            if _stopped():
-                break
-            spot_artist = tm.get("artist") or ""
-            track_name = tm.get("track_name") or ""
-            status.status["current_artist"] = spot_artist
-            status.status["current_stage"] = f"Форс-загрузка: {spot_artist} — {track_name}"
-            res = _force_one(tm, cfg, worker_id)
-            results.append(res)
-            # A failed force-download is a failure: log it at WARNING like
-            # every other failure in this module. It used to be INFO, so the
-            # user's log showed a refusal at the same level as a success.
-            _log = status.log.info if res.get("ok") else status.log.warning
-            _log("Форс-загрузка %s — %s: %s", spot_artist, track_name, res.get("message"))
+        if not tasks:
+            return []
+        if workers == 1:
+            # Single-threaded: keep the simple, fully ordered path.
+            for i, tm in enumerate(tasks):
+                if _stopped():
+                    break
+                results[i] = _run_force_task(tm, cfg, worker_id)
+        else:
+            pool = ThreadPoolExecutor(
+                max_workers=workers, thread_name_prefix="force-dl")
+            futures = {}
+            wid_cycle = 0
+            for i, tm in enumerate(tasks):
+                if _stopped():
+                    break
+                wid = worker_id + (wid_cycle % workers)
+                wid_cycle += 1
+                futures[pool.submit(_force_one, tm, cfg, wid)] = (i, tm)
+                set_thread_state(wid, "busy", f"Форс: {tm.get('track_name') or ''}")
+            # Drain: as each future completes, file its result under the
+            # task's own index so the caller sees the original order.
+            pending = set(futures)
+            while pending:
+                if _stopped():
+                    # Drop cancelled futures from the wait set — they never
+                    # complete and would spin this loop forever.
+                    for f in list(pending):
+                        if f.cancel():
+                            pending.discard(f)
+                done, pending = cf_wait(pending, timeout=0.25)
+                for f in done:
+                    i, tm = futures[f]
+                    try:
+                        res = f.result()
+                    except Exception as e:
+                        res = {"ok": False, "track": tm.get("track_name") or "",
+                               "message": str(e), "error_code": "ERR-4"}
+                    results[i] = _run_force_task(tm, cfg, None, result=res)
     finally:
-        # Guarantee the worker thread is never left "busy" after the job ends.
-        set_thread_state(worker_id, "idle", "✅ Форс-загрузка завершена")
-    return results
+        if pool is not None:
+            try:
+                pool.shutdown(wait=False, cancel_futures=True)
+            except TypeError:  # Python < 3.9
+                pool.shutdown(wait=False)
+        # Whatever happened, no worker may stay "busy" after the job ends.
+        for w in range(worker_id, worker_id + workers):
+            set_thread_state(w, "idle", "✅ Форс-загрузка завершена")
+        status.status["stop_requested"] = False
+    return [r for r in results if r is not None]
+
+
+def _run_force_task(tm, cfg, worker_id, result=None):
+    """Log + status bookkeeping around one force-download result.
+
+    ``result`` may be precomputed by a pool worker; ``worker_id`` is None then,
+    since the worker already wrote its own thread state.
+    """
+    spot_artist = tm.get("artist") or ""
+    track_name = tm.get("track_name") or ""
+    status.status["current_artist"] = spot_artist
+    status.status["current_stage"] = f"Форс-загрузка: {spot_artist} — {track_name}"
+    if worker_id is not None:
+        res = _force_one(tm, cfg, worker_id)
+    else:
+        res = result if isinstance(result, dict) else {"ok": False, "message": "нет результата"}
+    # A failed force-download is a failure: log it at WARNING like
+    # every other failure in this module. It used to be INFO, so the
+    # user's log showed a refusal at the same level as a success.
+    _log = status.log.info if res.get("ok") else status.log.warning
+    _log("Форс-загрузка %s — %s: %s", spot_artist, track_name, res.get("message"))
+    return res
+
+
+def _validate_downloaded(spot_artist, tracks, cfg):
+    """«Файлы, скачанные в обход настроек»: downloaded tracks whose stored
+    YouTube video is the wrong version (karaoke/минус live/other qualifier
+    mismatch) are re-downloaded properly.
+
+    Returns ``[(track, old_filepath)]`` pairs. Titles come from a cached
+    flat metadata fetch; files without a db row (user's own) and zvuk
+    downloads are never touched.
+    """
+    candidates = []
+    for t in tracks:
+        if _stopped():
+            break
+        row = db_mod.get_row_by_spotify_id(t.get("id"))
+        if not row or not tags_mod.is_youtube_id(row.get("youtube_id")):
+            continue
+        candidates.append((t, row))
+    if not candidates:
+        return []
+
+    bad = []
+
+    def _check(pair):
+        t, row = pair
+        if _stopped():
+            return None
+        # A missing file has nothing to validate: the normal scan path
+        # re-downloads it (is_downloaded no longer trusts stale rows) —
+        # queueing it here too would race two downloads into one path.
+        fp = row.get("filepath")
+        if not fp or not os.path.exists(fp):
+            return None
+        title = yt_mod.fetch_video_title(row["youtube_id"], cfg)
+        if not title:
+            return None
+        info = qualifiers.analyze(title, t.get("name"), spot_artist,
+                                  t.get("album_name"))
+        expected = qualifiers.expected_families(
+            t.get("name"), t.get("album_name"), spot_artist)
+        bad_version = info["drop"] \
+            or qualifiers.penalty(info["families"], expected) > 0
+        wrong_song = False
+        if not bad_version:
+            # A song by a completely different artist (the «Masked Wolf
+            # вместо Bad Wolves» case): the title shares NOTHING with the
+            # track name or the artist — replace it as well.
+            try:
+                wrong_song = mat_mod._overlap_tier(
+                    title,
+                    mat_mod._clean(t.get("name") or ""),
+                    mat_mod._word_tokens(t.get("name") or ""),
+                    mat_mod._clean(spot_artist),
+                    mat_mod._word_tokens(spot_artist),
+                ) >= 3
+            except Exception:
+                wrong_song = False
+        if bad_version or wrong_song:
+            status.log.warning(
+                "Файл %s — %s скачан в обход текущих настроек (%s%s%s) — "
+                "заменю нормальным при скачивании",
+                spot_artist, t.get("name"), title[:60],
+                " · без вокала" if info["drop"] else "",
+                " · чужая песня" if wrong_song else "")
+            return (t, row.get("filepath"))
+        return None
+
+    workers = min(4, max(1, len(candidates)))
+    with ThreadPoolExecutor(max_workers=workers) as ex:
+        for res in ex.map(_check, candidates):
+            if res:
+                bad.append(res)
+    return bad
+
+
+def _stale_files_to_remove(replacements, spot_artist, cfg):
+    """Old files replaced by a proper download (the new file already at the
+    canonical path): only when the new one exists at a different location."""
+    out = []
+    for t, old_path in replacements:
+        try:
+            if not old_path or not os.path.exists(old_path):
+                continue
+            new_path = os.path.join(
+                _build_folder(cfg, spot_artist, t.get("album_name") or ""),
+                _sanitize(t.get("name") or "")) + ".mp3"
+            if os.path.abspath(old_path) != os.path.abspath(new_path) \
+                    and os.path.exists(new_path):
+                out.append(old_path)
+        except Exception:
+            continue
+    return out
 
 
 def scan_artist(src, artist_entry, cfg):
@@ -408,12 +670,32 @@ def scan_artist(src, artist_entry, cfg):
         return
 
     if isinstance(artist_entry, dict):
-        entry_id = artist_entry.get("spotify_id") or artist_entry.get("deezer_id") \
-            or artist_entry.get("zvuk_id") or artist_entry.get("id")
+        prio = getattr(src, "priority", "") or ""
+        native_key = f"{prio}_id" if prio in ("spotify", "deezer", "yandex", "zvuk") else ""
+        foreign_id = (artist_entry.get("spotify_id") or artist_entry.get("deezer_id")
+                      or artist_entry.get("zvuk_id") or artist_entry.get("id"))
+        if native_key and artist_entry.get(native_key):
+            # The id that *belongs* to the configured source goes first: a
+            # foreign id (spotify_id while the source is zvuk) would either
+            # fail or be answered by the wrong platform.
+            entry_id = artist_entry.get(native_key)
+            last_resort_id = None
+        elif native_key:
+            # The configured source has no id of its own for this artist.
+            # Handing a foreign id to get_artist would be answered by
+            # whichever platform fits it - not necessarily the configured
+            # source - so the source is searched by name first, with the
+            # foreign id only as a last resort.
+            entry_id = None
+            last_resort_id = foreign_id
+        else:
+            entry_id = foreign_id
+            last_resort_id = None
         entry_name = artist_entry.get("name", "")
         spotify_name = artist_entry.get("spotify_name")
     else:
         entry_id = None
+        last_resort_id = None
         entry_name = artist_entry
         spotify_name = None
 
@@ -441,7 +723,16 @@ def scan_artist(src, artist_entry, cfg):
             artist_id = a["id"]
             status.log.info("Resolved artist by name: %s (%s)", resolved, artist_id)
     else:
-        a = src.search_artist(entry_name)
+        # No id usable on the configured source (or none at all): search by
+        # name on that source, then fall back to the stored foreign id.
+        a = src.search_artist(entry_name) if entry_name else None
+        if not a and last_resort_id:
+            try:
+                a = src.get_artist(last_resort_id)
+                status.log.info("Resolved artist by ID: %s (%s)", a["name"], a["id"])
+            except Exception as e:
+                status.log.warning("Artist ID %s not resolvable on this source (%s)",
+                                   last_resort_id, e)
         if not a:
             status.log.warning("Artist not found on source: %s", entry_name)
             status.inc("skipped")
@@ -477,6 +768,13 @@ def scan_artist(src, artist_entry, cfg):
     status.status["current_stage"] = f"Сбор треков: {spot_artist} — подготовка..."
     seen = set()
     tracks = []
+    # Normalized track name -> album it was first seen in (per artist).
+    artist_names_seen = {}
+    # Stop lists resolved ONCE, before any download thread starts: the
+    # filters must run BEFORE the search/download («они же всё равно
+    # отсеются» — так отсеются до скачивания, а не после).
+    blacklist_l = [b.lower().strip() for b in (cfg.get("blacklist") or [])
+                   if b and b.strip()]
     from . import library as lib_mod
     lib_data = lib_mod.load_library()
     
@@ -511,6 +809,12 @@ def scan_artist(src, artist_entry, cfg):
         alb_id = al["id"]
         if alb_id in album_tracks_map:
             alb_name, tracks_data = album_tracks_map[alb_id]
+            # У одного исполнителя не должно быть двух треков с одним
+            # названием: Zvuk отдаёт одну песню пятью копиями в альбоме,
+            # а релизы вида «Wretched and Divine» / «…: Ultimate Edition»
+            # содержат одни и те же треки под разными id. Дедуп глобальный
+            # по артисту: первая копия (полный альбом приоритетнее сингла,
+            # далее порядок источника) живёт, остальные отбрасываются.
             for t in tracks_data:
                 if _stopped():
                     break
@@ -518,21 +822,60 @@ def scan_artist(src, artist_entry, cfg):
                 if tid in seen:
                     continue
                 seen.add(tid)
-                
+                name_key = _sanitize(t.get("name") or "").lower()
+                if name_key and name_key in artist_names_seen:
+                    status.log.info(
+                        "Дубликат трека «%s» пропущен (уже есть в альбоме "
+                        "«%s», копия из «%s»)", t.get("name"),
+                        artist_names_seen[name_key], alb_name)
+                    continue
+                if name_key:
+                    artist_names_seen[name_key] = alb_name
+
                 t["album_name"] = alb_name
-                
+
                 # Skip if this track/album/artist is ignored
                 if lib_mod.is_track_ignored(spot_artist, alb_name, tid, lib_data):
                     status.log.info("Skipping ignored track: %s - %s - %s", spot_artist, alb_name, t["name"])
                     continue
-                
+
+                # Stop lists FIRST: a blacklisted name never even enters the
+                # download queue (marked ERR-3 in the tree, same as the
+                # per-track filter).
+                track_query_l = f"{spot_artist} {t.get('name') or ''}".lower()
+                if any(b in track_query_l for b in blacklist_l):
+                    status.log.info("Фильтр (стоп-лист, до скачивания): %s - %s",
+                                    spot_artist, t.get("name"))
+                    try:
+                        lib_mod.update_track_status(
+                            spot_artist, alb_name, tid, no_match=True,
+                            error_code="ERR-3")
+                    except Exception:
+                        pass
+                    continue
+
+                # Vocal-stripped uploads (караоке/минус/instrumental) are
+                # never downloaded regardless of the stop list (0.5.32).
+                # The check compares the full name against its BASE (the
+                # name without qualifier brackets): a track that NAMES
+                # itself karaoke must not self-exempt — it is a variant of
+                # the base song.
+                full_name = t.get("name") or ""
+                base_name = mat_mod._CLEAN_RE.sub(" ", full_name).strip() \
+                    or full_name
+                if base_name != full_name and qualifiers.analyze(
+                        full_name, base_name, spot_artist, alb_name)["drop"]:
+                    status.log.info("Без вокала (караоке/минус) пропущен "
+                                    "до скачивания: %s - %s",
+                                    spot_artist, full_name)
+                    continue
+
                 tracks.append(t)
 
     if _stopped():
         return
 
     status.log.info("Total unique tracks: %d", len(tracks))
-
     # Build a set of normalized track names currently on disk for this artist (any folder)
     disk_track_names = set()
     sanitized_art = _sanitize(spot_artist)
@@ -579,24 +922,62 @@ def scan_artist(src, artist_entry, cfg):
                         t_name = t_name[len(sanitized_art) + 3:]
                     disk_track_names.add(_sanitize(t_name).lower())
 
+    # Any OTHER folder named after the artist anywhere in the library (a
+    # manual reorganization, an old genre root): its files also count as
+    # present — otherwise the scan would duplicate them.
+    try:
+        known = {os.path.abspath(artist_dir), os.path.abspath(target_artist_dir)}
+        for extra in lib_mod._map_artist_dirs(
+                cfg.get("save_folder", "downloads")).get(
+                    sanitized_art.lower(), []):
+            if os.path.abspath(extra) in known or not os.path.isdir(extra):
+                continue
+            for root, dirs, files in os.walk(extra):
+                for f in files:
+                    if f.lower().endswith(".mp3"):
+                        t_name = f[:-4]
+                        if t_name.lower().startswith(sanitized_art.lower() + " - "):
+                            t_name = t_name[len(sanitized_art) + 3:]
+                        disk_track_names.add(_sanitize(t_name).lower())
+    except Exception:
+        pass
+
     new_tracks = []
+    replacements = []   # (track, old_filepath): wrong-version files to replace
     for t in tracks:
         if _stopped():
             break
         status.inc("processed")
-        
+
         # Check if downloaded in DB, or if the file exists ANYWHERE under this artist on disk
         norm_key = _sanitize(t["name"]).lower()
         if db_mod.is_downloaded(t["id"]) or (norm_key in disk_track_names):
             status.inc("skipped")
             continue
-            
+
         status.inc("found")
         new_tracks.append(t)
 
+    # «Загруженные в обход настроек»: a stored video of the wrong version
+    # (karaoke/минус, a live or sped-up recording where the studio one
+    # belongs) is replaced by a proper download during this scan.
+    if cfg.get("replace_wrong_versions", True) and not _stopped():
+        replacements = _validate_downloaded(spot_artist, tracks, cfg)
+        queued = {t.get("id") for t in new_tracks}
+        for t, _old in replacements:
+            if t.get("id") in queued:
+                continue   # already re-downloaded this scan — never twice
+            new_tracks.append(t)
+
     if not new_tracks or _stopped():
-        status.log.info("Nothing new for %s", spot_artist)
-        return
+        if replacements:
+            status.log.info(
+                "Nothing new for %s, но %d файл(ов) нуждаются в замене — "
+                "скачиваю нормальные версии", spot_artist, len(replacements))
+        else:
+            status.log.info("Nothing new for %s", spot_artist)
+        if not replacements or _stopped():
+            return
 
     status.status["current_stage"] = f"Скачивание: {spot_artist} ({len(new_tracks)} шт.)"
     status.log.info("Downloading %d new tracks using %d thread(s)...",
@@ -650,6 +1031,18 @@ def scan_artist(src, artist_entry, cfg):
     for w in range(1, workers + 1):
         set_thread_state(w, "idle", "Ожидание")
 
+    # Replaced downloads have produced their canonical files: drop the old
+    # wrong-version files (only where a new file actually exists elsewhere).
+    stale = _stale_files_to_remove(replacements, spot_artist, cfg)
+    for old in stale:
+        try:
+            os.remove(old)
+            status.log.info("Старый файл заменён и удалён: %s",
+                            os.path.basename(old))
+        except OSError as e:
+            status.log.warning("Не удалось удалить заменённый файл %s: %s",
+                               old, e)
+
 
 def run_scan(cfg):
     if status.status["running"]:
@@ -667,7 +1060,33 @@ def run_scan(cfg):
         }
 
     try:
-        src = src_mod.build_source("auto", cfg)
+        return _run_scan_inner(cfg)
+    finally:
+        # running must NEVER stay True — a stuck flag made every added
+        # artist's resolve job wait for a scan that had already died.
+        is_stopped = _stopped()
+        auth_failed = status.status.get("current_stage") == "Ошибка авторизации"
+        status.status["running"] = False
+        status.status["current_artist"] = ""
+        status.status["stop_requested"] = False
+        if not auth_failed:
+            status.status["current_stage"] = \
+                "⏹ Остановлено" if is_stopped else "✅ Завершено"
+        for w in list(status.status["threads_info"]):
+            status.status["threads_info"][w] = {
+                "state": "idle",
+                "task": "⏹ Остановлено" if is_stopped else "✅ Готово",
+                "progress": None,
+            }
+        status.log.info("Scan finished. Downloaded: %d, Failed: %d",
+                        status.status["downloaded"], status.status["failed"])
+
+
+def _run_scan_inner(cfg):
+    try:
+        # The warm-up honours the global music_source ("auto" resolves there)
+        # instead of always creating a Spotify client / Deezer client.
+        src = src_mod.build_source(cfg_mod.artist_source_for_entry(None, cfg), cfg)
         src._auth()
     except Exception as e:
         status.log.error("Source authentication failed: %s", e)
@@ -675,15 +1094,25 @@ def run_scan(cfg):
         status.status["current_stage"] = "Ошибка авторизации"
         return False
 
+    # Bring existing downloads up to par: artist/title/album in ID3 tags
+    # (repeated scans skip already-tagged files, so this is cheap).
+    try:
+        tags_mod.backfill_tags(cfg)
+    except Exception as e:
+        status.log.warning("Tag backfill failed (continuing): %s", e)
+
     for artist_entry in cfg["artists"]:
         if _stopped():
             break
-        name = artist_entry.get("spotify_name") or \
-              (artist_entry["name"] if isinstance(artist_entry, dict) else artist_entry)
+        name = (artist_entry.get("spotify_name") or artist_entry.get("name")
+                if isinstance(artist_entry, dict) else artist_entry)
         status.status["current_artist"] = name
         try:
-            # Dynamically determine and build the source for this specific artist
-            art_src_name = artist_entry.get("source", cfg.get("music_source", "deezer")) if isinstance(artist_entry, dict) else cfg.get("music_source", "deezer")
+            # The artist's own source choice ("auto" = follow music_source)
+            # decides which platform is asked first for this artist.
+            art_src_name = cfg_mod.artist_source_for_entry(artist_entry, cfg) \
+                if isinstance(artist_entry, dict) \
+                else cfg_mod.artist_source_for_entry(None, cfg)
             art_src = src_mod.build_source(art_src_name, cfg)
             art_src._auth()
             scan_artist(art_src, artist_entry, cfg)
@@ -697,21 +1126,7 @@ def run_scan(cfg):
     except Exception as e:
         status.log.debug("Auto-check and sort failed at end of scan: %s", e)
 
-    status.status["running"] = False
-    status.status["current_artist"] = ""
-    is_stopped = _stopped()
-    # A stopped scan must not leave stop_requested lingering, otherwise later
-    # operations (downloader check, force-download, resolve) would be wrongly
-    # treated as stopped. Clear it once the scan has fully finished.
-    status.status["stop_requested"] = False
-    status.status["current_stage"] = "⏹ Остановлено" if is_stopped else "✅ Завершено"
-    for w in status.status["threads_info"]:
-        status.status["threads_info"][w] = {
-            "state": "idle",
-            "task": "⏹ Остановлено" if is_stopped else "✅ Готово",
-            "progress": None,
-        }
-    status.log.info("Scan finished. Downloaded: %d, Failed: %d",
-                    status.status["downloaded"], status.status["failed"])
+    # The common cleanup (running/stage/threads) lives in run_scan's finally,
+    # so even an unexpected exception can never leave the flag stuck.
     return True
 

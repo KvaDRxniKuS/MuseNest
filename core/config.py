@@ -7,7 +7,7 @@ os.makedirs(DATA_DIR, exist_ok=True)
 CONFIG_PATH = os.path.join(DATA_DIR, "config.json")
 
 # Current application version, shown in the UI header and returned by the API.
-APP_VERSION = "0.5.4"
+APP_VERSION = "0.5.50"
 # Valid monitoring platforms (used for music_source and per-artist source).
 VALID_SOURCES = ("spotify", "deezer", "yandex", "zvuk", "musicbrainz")
 # Valid downloaders (used for downloader and per-artist downloader).
@@ -34,6 +34,9 @@ DEFAULT_CONFIG = {
     "max_albums_per_artist": 99999,
     "audio_quality": "320",
     "download_threads": 4,
+    "download_max_parallel": 1,
+    "download_delay_sec": 3.5,
+    "search_delay_sec": 1.0,
     "music_source": "deezer",
     "downloader": "youtube",
 }
@@ -49,6 +52,45 @@ def sort_key(s):
     return res
 
 
+def artist_source_for_entry(entry, cfg):
+    """Effective metadata source for one artist entry.
+
+    An explicit per-artist ``source`` that names a real platform wins;
+    anything else (``"auto"``, a missing or invalid value, a plain-string
+    artist) follows the global ``music_source`` setting — and only if *that*
+    is invalid do we fall back to Deezer. This is what makes a Zvuk
+    selection actually reach artists stamped ``"auto"`` by the UI.
+    """
+    cfg = cfg or {}
+    if isinstance(entry, dict):
+        src = str(entry.get("source") or "").strip().lower()
+        if src in VALID_SOURCES:
+            return src
+    elif entry is not None:
+        # A bare platform name (e.g. build_source("zvuk", cfg)) — trust it when
+        # it names a real platform, otherwise fall through to music_source.
+        src = str(entry or "").strip().lower()
+        if src in VALID_SOURCES:
+            return src
+    src = str(cfg.get("music_source") or "").strip().lower()
+    return src if src in VALID_SOURCES else "deezer"
+
+
+def _norm_channels(value):
+    """Normalize a per-artist ``youtube_channels`` value to a list of URLs."""
+    if value is None:
+        return []
+    if isinstance(value, str):
+        value = [value]
+    out, seen = [], set()
+    for v in value:
+        s = str(v or "").strip()
+        if s and s.casefold() not in seen:
+            seen.add(s.casefold())
+            out.append(s)
+    return out
+
+
 def sanitize_config(c):
     seen = set()
     uniq = []
@@ -57,24 +99,26 @@ def sanitize_config(c):
             norm = {
                 "id": (a.get("id") or None),
                 "name": str(a.get("name") or "").strip(),
-                "source": (a.get("source") or "deezer").lower(),
+                "source": (a.get("source") or "auto").lower(),
                 "downloader": (a.get("downloader") or "").lower(),
                 "spotify_name": (a.get("spotify_name") or None),
                 "spotify_id": (a.get("spotify_id") or None),
                 "deezer_id": (a.get("deezer_id") or None),
                 "yandex_id": (a.get("yandex_id") or None),
                 "zvuk_id": (a.get("zvuk_id") or None),
+                "youtube_channels": _norm_channels(a.get("youtube_channels")),
                 "genre_path": str(a.get("genre_path") or "").strip().strip("/\\").replace("\\", "/"),
             }
         else:
             norm = {
                 "id": None, 
                 "name": str(a).strip(),
-                "source": "deezer", 
+                "source": "auto", 
                 "downloader": "",
                 "spotify_name": None,
                 "spotify_id": None,
                 "deezer_id": None,
+                "youtube_channels": [],
                 "genre_path": "",
             }
         if not norm["name"]:
@@ -120,6 +164,22 @@ def sanitize_config(c):
             c[key] = default
 
     c["download_threads"] = max(1, min(8, c["download_threads"]))
+
+    # YouTube request router (anti rate-limit): how many downloads may run at
+    # once (1 = strictly one by one) and the minimum spacing between starts.
+    for key, default, lo, hi in [
+        ("download_max_parallel", 1, 1, 4),
+        ("download_delay_sec", 3.5, 0.0, 120.0),
+        ("search_delay_sec", 1.0, 0.0, 120.0),
+    ]:
+        try:
+            val = float(str(c.get(key, default)).strip())
+            if not (lo <= val <= hi):
+                val = default
+            c[key] = int(val) if key == "download_max_parallel" else val
+        except (TypeError, ValueError):
+            c[key] = default
+
     c["monitor_enabled"] = bool(c.get("monitor_enabled", True))
     c["fallback_to_closest"] = bool(c.get("fallback_to_closest", False))
     c["audio_quality"] = str(c.get("audio_quality", "320")) or "320"
@@ -173,7 +233,7 @@ def load_artists_from_txt(path):
                 artists.append({
                     "id": None,
                     "name": line,
-                    "source": "deezer",
+                    "source": "auto",
                     "spotify_name": None,
                     "spotify_id": None,
                     "deezer_id": None,
@@ -189,7 +249,7 @@ def save_artists_to_txt(artists, path):
         f.write("# Можно писать просто имя группы, либо вставлять ссылку на Spotify/Deezer.\n\n")
         for a in artists:
             if isinstance(a, dict):
-                src_val = a.get("source", "deezer")
+                src_val = a.get("source", "auto")
                 # Write Spotify URL ONLY if we have a valid non-numeric 22-char spotify_id
                 if src_val == "spotify" and a.get("spotify_id") and not str(a.get("spotify_id")).isdigit() and len(str(a.get("spotify_id"))) == 22:
                     f.write(f"https://open.spotify.com/artist/{a['spotify_id']}\n")
@@ -271,60 +331,57 @@ def load_config():
         save_artists_to_txt(json_artists, artists_txt_path)
         txt_artists = load_artists_from_txt(artists_txt_path)
     
-    # Merge txt_artists and json_artists to preserve rich metadata (source, spotify_id, deezer_id, spotify_name)
-    merged_artists = []
-    json_lookup = {}
+    # Merge: config.json is the PRIMARY store. Every config artist is kept
+    # with full fidelity (ids, genre_path, youtube_channels...); artists.txt
+    # only contributes artists that are not in the config yet (hand edits /
+    # imports). The old rebuild-from-txt merge silently dropped config
+    # artists on name collisions (json_lookup last-wins) and stripped
+    # metadata on every load — added artists disappeared or lost their
+    # channels and stopped being monitored.
+    json_keys = set()
     for ja in json_artists:
-        if not isinstance(ja, dict):
-            continue
-        keys = []
-        if ja.get("id"):
-            keys.append(str(ja["id"]).lower().strip())
-        if ja.get("spotify_id"):
-            keys.append(str(ja["spotify_id"]).lower().strip())
-        if ja.get("deezer_id"):
-            keys.append(str(ja["deezer_id"]).lower().strip())
-        if ja.get("name"):
-            keys.append(str(ja["name"]).lower().strip())
-            
-        for k in keys:
-            json_lookup[k] = ja
-
+        if isinstance(ja, dict):
+            for k in (ja.get("id"), ja.get("spotify_id"),
+                      ja.get("deezer_id"), ja.get("name")):
+                if k:
+                    json_keys.add(str(k).strip().casefold())
+    merged_artists = list(json_artists)
+    seen_names = set()
+    for ja in json_artists:
+        if isinstance(ja, dict) and ja.get("name"):
+            seen_names.add(str(ja["name"]).strip().casefold())
     for ta in txt_artists:
-        matched = None
-        ta_id = ta.get("id")
-        ta_name = ta.get("name")
-        
-        if ta_id and str(ta_id).lower().strip() in json_lookup:
-            matched = json_lookup[str(ta_id).lower().strip()]
-        elif ta_name and str(ta_name).lower().strip() in json_lookup:
-            matched = json_lookup[str(ta_name).lower().strip()]
-            
-        if matched:
-            merged_artist = {
-                "id": ta_id or matched.get("id"),
-                "name": matched.get("name") or ta_name,
-                "source": matched.get("source", ta.get("source", "deezer")),
-                "downloader": matched.get("downloader") or ta.get("downloader") or "",
-                "spotify_name": matched.get("spotify_name") or ta.get("spotify_name"),
-                "spotify_id": matched.get("spotify_id") or (ta_id if ta.get("source") == "spotify" else None),
-                "deezer_id": matched.get("deezer_id") or (ta_id if ta.get("source") == "deezer" else None),
-                "yandex_id": matched.get("yandex_id") or ta.get("yandex_id"),
-                "zvuk_id": matched.get("zvuk_id") or ta.get("zvuk_id"),
-                "genre_path": matched.get("genre_path") or ta.get("genre_path", ""),
-            }
-            merged_artists.append(merged_artist)
-        else:
-            merged_artists.append({
-                "id": ta_id,
-                "name": ta_name,
-                "source": ta.get("source", "deezer"),
-                "downloader": ta.get("downloader") or "",
-                "spotify_name": ta.get("spotify_name"),
-                "spotify_id": ta_id if ta.get("source") == "spotify" else None,
-                "deezer_id": ta_id if ta.get("source") == "deezer" else None,
-            })
-            
+        ta_keys = set()
+        if ta.get("id"):
+            ta_keys.add(str(ta["id"]).strip().casefold())
+        if ta.get("name"):
+            ta_keys.add(str(ta["name"]).strip().casefold())
+        if ta_keys & json_keys:
+            continue
+        nm = str(ta.get("name") or "").strip()
+        if not nm or "://" in nm or nm.lower().startswith("www."):
+            # A URL that parse_input could not classify is legacy garbage,
+            # not an artist name — importing it would create ghost cards.
+            continue
+        if nm.casefold() in seen_names:
+            # Same artist already present (config or an earlier txt line) —
+            # never import a second entry under the same name.
+            continue
+        seen_names.add(nm.casefold())
+        merged_artists.append({
+            "id": ta.get("id"),
+            "name": nm,
+            "source": ta.get("source", "auto"),
+            "downloader": ta.get("downloader") or "",
+            "spotify_name": ta.get("spotify_name"),
+            "spotify_id": ta.get("spotify_id"),
+            "deezer_id": ta.get("deezer_id"),
+            "yandex_id": ta.get("yandex_id"),
+            "zvuk_id": ta.get("zvuk_id"),
+            "youtube_channels": [],
+            "genre_path": ta.get("genre_path", ""),
+        })
+
     data["artists"] = merged_artists
     
     # 3. Sync blacklist.txt

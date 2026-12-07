@@ -1,6 +1,9 @@
 flask>=3.0
 requests>=2.31
 yt-dlp>=2024.1.0
+mutagen>=1.47   # ID3-теги: исполнитель/трек/альбом в метаданных mp3
+pystray>=0.19   # иконка в системном трее (фоновый режим, Windows)
+Pillow>=10.0    # рисование иконки трея
 
 # Optional: enables full Zvuk (zvuk.com) catalog search/metadata.
 # Without it, Zvuk metadata returns empty and direct Zvuk downloads still work
