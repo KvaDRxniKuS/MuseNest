@@ -58,16 +58,24 @@ def _http_get(url, timeout=60):
 def parse_channel(text):
     val = "stable"
     for line in text.splitlines():
-        s = line.strip().lstrip("﻿")
+        s = line.strip().lstrip("\ufeff")
         if not s or s.startswith("#"):
             continue
         val = s.lower()
-    return "beta" if val in ("beta", "dev", "nightly") else "stable"
+    if val in ("beta", "dev", "nightly"):
+        return "beta"
+    # «main»/«master» are explicit stable wishes, not typos — stable.
+    return "stable"
 
 
 def read_channel():
-    for path in (os.path.join(HERE, "update_channel.txt"),
-                 os.path.join(HERE, "data", "update_channel.txt")):
+    # The data/ copy (next to config.json — where the user actually edits
+    # settings) wins over a root copy: start.py used to auto-create a root
+    # default «stable», which silently overrode a deliberate data/ «beta»
+    # and pulled main (0.5.50) on every run.bat — a downgrade loop that
+    # looked like «the update button does nothing».
+    for path in (os.path.join(HERE, "data", "update_channel.txt"),
+                 os.path.join(HERE, "update_channel.txt")):
         if os.path.isfile(path):
             try:
                 with open(path, "r", encoding="utf-8-sig") as f:

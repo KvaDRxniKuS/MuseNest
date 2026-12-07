@@ -298,6 +298,22 @@ function populateForm() {
     // a response without app_version must not blank it out.
     verEl.textContent = "v" + config.app_version;
   }
+  // The app came back with a NEW version while this page was open (a
+  // manual run.bat restart or an auto-update): reload once so the new
+  // HTML and ?v= assets arrive — a stale page otherwise pretends that
+  // «nothing changes».
+  if (window.MUSENEST_BOOT_VERSION && config.app_version
+      && config.app_version !== window.MUSENEST_BOOT_VERSION
+      && !window._mnReloadGuard) {
+    window._mnReloadGuard = true;
+    showLibStatus(currentLang.startsWith("RU")
+      ? "🔁 Приложение перезапустилось (v" + config.app_version
+        + ") — обновляю страницу..."
+      : "🔁 The app restarted (v" + config.app_version
+        + ") — refreshing the page...");
+    setTimeout(() => location.reload(), 900);
+    return;
+  }
   document.getElementById("clientId").value = config.spotify_client_id || "";
   document.getElementById("clientSecret").value = config.spotify_client_secret || "";
   document.getElementById("saveFolder").value = config.save_folder || "";

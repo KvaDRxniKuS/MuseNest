@@ -68,11 +68,19 @@ def parse_channel(text: str) -> str:
         val = s.lower()
     if val in ("beta", "dev", "nightly"):
         return "beta"
+    # «main»/«master» are explicit stable wishes — stable.
     return "stable"
 
 
 def read_channel() -> str:
-    if not os.path.isfile(CHANNEL_FILE):
+    # Mirror core/updater.py: the data/ copy (next to config.json, where the
+    # user actually edits settings) wins; a root copy is the legacy spot.
+    # The old code read ONLY the root file and auto-created a default
+    # «stable» there — silently overriding a deliberate data/ «beta», so
+    # run.bat pulled main (0.5.50) on every boot while the user believed
+    # they were on beta.
+    data_file = os.path.join(HERE, "data", "update_channel.txt")
+    if not os.path.isfile(data_file) and not os.path.isfile(CHANNEL_FILE):
         with open(CHANNEL_FILE, "w", encoding="utf-8") as f:
             f.write(
                 "# MuseNest update channel\n"
@@ -81,8 +89,14 @@ def read_channel() -> str:
                 "stable\n"
             )
         return "stable"
-    with open(CHANNEL_FILE, "r", encoding="utf-8-sig") as f:
-        return parse_channel(f.read())
+    for path in (data_file, CHANNEL_FILE):
+        if os.path.isfile(path):
+            try:
+                with open(path, "r", encoding="utf-8-sig") as f:
+                    return parse_channel(f.read())
+            except OSError:
+                break
+    return "stable"
 
 
 def commit_date(sha_or_ref: str) -> tuple[str, datetime]:

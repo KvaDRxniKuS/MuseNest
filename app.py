@@ -299,11 +299,16 @@ def stop_scan():
 
 @app.route("/api/status", methods=["GET"])
 def get_status():
+    try:
+        channel = updater_mod.read_channel()
+    except Exception:
+        channel = "stable"
     payload = {
         "status": status.status,
         "logs": status.get_logs(),
         "jobs": jobs_mod.list_jobs(include_result=False),
         "app_version": cfg_mod.APP_VERSION,
+        "update_channel": channel,
     }
     return jsonify(payload)
 
