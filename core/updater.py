@@ -238,7 +238,8 @@ def _spawn_windows_restarter():
         "import os, subprocess, sys, time\n"
         "time.sleep(3)\n"
         "os.chdir(%r)\n"
-        "subprocess.Popen([sys.executable, 'start.py'])\n"
+        "subprocess.Popen([sys.executable, 'start.py'], "
+        "creationflags=0x08000000)\n"
     ) % (HERE,)
     flags = getattr(subprocess, "DETACHED_PROCESS", 0) \
         | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)

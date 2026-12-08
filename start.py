@@ -27,6 +27,20 @@ from datetime import datetime
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
+# Console-window suppression (0.5.61): under pythonw any console-subsystem
+# child (pip here, netstat/taskkill/ffmpeg in app.py) opens a black console
+# frame for a split second. Must stay self-contained: core/ may be mid-
+# update, so the patch is inlined instead of imported.
+if os.name == "nt":
+    _orig_popen = subprocess.Popen
+
+    def _popen(*args, **kwargs):
+        if not kwargs.get("creationflags"):
+            kwargs["creationflags"] = 0x08000000  # CREATE_NO_WINDOW
+        return _orig_popen(*args, **kwargs)
+
+    subprocess.Popen = _popen
+
 REPO_OWNER = "KvaDRxniKuS"
 REPO_NAME = "MuseNest"
 DEFAULT_BRANCH = "main"

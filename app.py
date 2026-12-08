@@ -16,7 +16,12 @@ from core import source as src_mod
 from core import status, db, monitor, library as lib_mod
 from core import jobs as jobs_mod
 from core import updater as updater_mod
+from core import winproc as _winproc
 from flask import Flask, render_template, request, jsonify
+
+# The very first thing: netstat/taskkill/pip/ffmpeg — ours and yt-dlp's —
+# must never flash a console window under pythonw (0.5.61).
+_winproc.suppress_console_windows()
 
 app = Flask(__name__)
 
