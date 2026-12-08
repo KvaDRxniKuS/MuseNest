@@ -237,6 +237,7 @@ def _extract_channel_videos(channel_url):
                 "id": e["id"],
                 "title": e.get("title") or "",
                 "duration": dur,
+                "channel": e.get("channel") or e.get("uploader") or "",
                 "webpage_url": e.get("url") or e.get("webpage_url")
                 or ("https://www.youtube.com/watch?v=" + str(e["id"])),
                 "url": e.get("url") or ("https://www.youtube.com/watch?v=" + str(e["id"])),
@@ -555,6 +556,10 @@ def search_youtube(query, limit=20, cfg=None):
                     "id": vid,
                     "title": e.get("title") or "",
                     "duration": int(e.get("duration") or 0),
+                    # Channel identity drives the matcher's artist-channel
+                    # priority (0.5.60): the official upload must beat a
+                    # duration-closer random reupload.
+                    "channel": e.get("channel") or e.get("uploader") or "",
                     "webpage_url": e.get("webpage_url") or f"https://www.youtube.com/watch?v={vid}",
                     "url": e.get("url") or f"https://www.youtube.com/watch?v={vid}",
                 })

@@ -45,6 +45,42 @@ def _overlap_tier(title, track_clean, track_tokens, artist_clean,
     return 3
 
 
+_CHANNEL_SUFFIXES = {
+    "vevo", "official", "topic", "music", "tv", "records", "band",
+    "channel", "thevoice", "hd", "hq", "label", "fan", "fanclub",
+}
+
+
+def _channel_affinity(channel, artist_l, artist_tokens):
+    """True when the video's CHANNEL matches/resembles the artist's name
+    («Altare - Topic», «FFH Official», «Bad Wolves» on «BadWolvesVEVO»).
+
+    Word-boundary rules (mirroring _overlap_tier's artist gate): the artist
+    name must appear as a whole word inside the channel name, or every
+    meaningful artist word must be present among the channel's tokens —
+    so the artist «Mano» does NOT match a channel «Manos de Piedra».
+    """
+    ch_l = str(channel or "").lower()
+    if not ch_l or not artist_l:
+        return False
+    if re.search(r"\b" + re.escape(artist_l) + r"\b", ch_l):
+        return True
+    ch_tokens = set(re.split(r"[^\w]+", ch_l, flags=re.UNICODE))
+    art_tokens = set(artist_tokens or [])
+    if art_tokens and art_tokens <= ch_tokens:
+        return True
+    # Glued official handles: «AltareVEVO», «BadWolvesVEVO» (glued two-word
+    # name + suffix), «AltareFanClub»…
+    glued = artist_l.replace(" ", "")
+    for a in (art_tokens | {glued} if glued else art_tokens):
+        if not a:
+            continue
+        for t in ch_tokens:
+            if t.startswith(a) and t[len(a):] in _CHANNEL_SUFFIXES:
+                return True
+    return False
+
+
 def rank_matches(results, spotify_duration_ms, track_name, artist_name,
                  blacklist, tolerance_sec, fallback, album_name=None):
     """All plausible candidates, best first: ``(pool, err_code)``.
@@ -59,6 +95,12 @@ def rank_matches(results, spotify_duration_ms, track_name, artist_name,
     acoustic track prefers the acoustic upload and a studio track prefers
     the studio one — penalty counts BOTH directions (extra and missing
     families), then duration decides inside the same penalty class.
+
+    Artist-channel priority (0.5.60): inside the same penalty class a video
+    whose CHANNEL matches the artist's name (official/topic channel) ranks
+    above any random reupload — duration and title tier decide only among
+    equally-affine candidates. Results without a channel field behave as
+    non-affine (order unchanged for zone searches that pass none).
 
     Wrong-artist gate: candidates whose title shares NOTHING with the track
     name or the artist (tier 3) are dropped whenever any related candidate
@@ -106,6 +148,12 @@ def rank_matches(results, spotify_duration_ms, track_name, artist_name,
     for r in candidates:
         r["_tier"] = _overlap_tier(r.get("title"), track_l, track_tokens,
                                    artist_l, artist_tokens)
+        # Artist-channel priority (0.5.60): inside the same penalty class
+        # the official upload (channel matching the artist) floats above
+        # random reuploads, even a duration-closer one — «первый попавшийся
+        # видос» больше не бьёт оригинал с канала артиста.
+        r["_ch"] = 0 if _channel_affinity(r.get("channel"), artist_l,
+                                          artist_tokens) else 1
 
     best_tier = min(r["_tier"] for r in candidates)
     if best_tier >= 3 and not fallback:
@@ -127,13 +175,13 @@ def rank_matches(results, spotify_duration_ms, track_name, artist_name,
 
     have_dur = sp_sec > 0 and any((r.get("duration") or 0) > 0 for r in pool)
     if not have_dur:
-        pool.sort(key=lambda r: (r["_penalty"], r["_tier"]))   # stable ties
+        pool.sort(key=lambda r: (r["_penalty"], r["_ch"], r["_tier"]))
         return pool, None
 
     def _diff(r):
         return abs((r.get("duration") or 0) - sp_sec)
 
-    pool.sort(key=lambda r: (r["_penalty"], _diff(r), r["_tier"]))
+    pool.sort(key=lambda r: (r["_penalty"], r["_ch"], _diff(r), r["_tier"]))
     if _diff(pool[0]) <= tolerance_sec or fallback:
         return pool, None
     return [], "ERR-2"  # Duration mismatch
