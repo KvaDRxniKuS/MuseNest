@@ -7,7 +7,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;800&family=JetBrains+Mono:wght@400;700&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="/static/style.css?v=0.5.61">
+<link rel="stylesheet" href="/static/style.css?v=0.5.62">
 </head>
 <body>
 <div class="container">
@@ -41,6 +41,7 @@
     <div class="stat-card ok"><div class="label" id="statDownloaded">Скачано</div><div class="value" id="stDownloaded">0</div></div>
     <div class="stat-card skip"><div class="label" id="statSkipped">Пропущено</div><div class="value" id="stSkipped">0</div></div>
     <div class="stat-card err"><div class="label" id="statFailed">Ошибки</div><div class="value" id="stFailed">0</div></div>
+    <div class="stat-card"><div class="label" id="statTotal">Всего</div><div class="value" id="stTotal">0</div><div id="stTotalDetail" style="font-size:0.66rem;color:var(--text-muted);margin-top:2px;white-space:nowrap;"></div></div>
   </div>
 
   <div class="layout">
@@ -333,7 +334,7 @@
 </div>
 
 <script>window.MUSENEST_BOOT_VERSION = "{{ app_version or '' }}";</script>
-<script src="/static/app.js?v=0.5.61"></script>
+<script src="/static/app.js?v=0.5.62"></script>
 </body>
 </html>
 

@@ -308,12 +308,17 @@ def get_status():
         channel = updater_mod.read_channel()
     except Exception:
         channel = "stable"
+    try:
+        totals = lib_mod.library_totals_cached()
+    except Exception:
+        totals = {}
     payload = {
         "status": status.status,
         "logs": status.get_logs(),
         "jobs": jobs_mod.list_jobs(include_result=False),
         "app_version": cfg_mod.APP_VERSION,
         "update_channel": channel,
+        "totals": totals,
     }
     return jsonify(payload)
 

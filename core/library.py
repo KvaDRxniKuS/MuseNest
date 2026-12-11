@@ -446,6 +446,55 @@ _CONTENT_MISMATCH_SEC = 90.0
 _CONTENT_MAX_METADATA_SEC = 1200.0
 
 
+def library_totals():
+    """Aggregate «Всего» (0.5.62): of EVERY track of EVERY artist —
+    how many are in the library (downloaded), how many were skipped by
+    the stop lists (ERR-3: the user's blacklist AND the builtin
+    karaoke/минус/concert rules — the matcher marks both ERR-3), how many
+    died to errors (each code broken out) and how many are still pending
+    (no verdict yet). The truth lives in the tree: the scan counters
+    («Скачано», «Пропущено») reset each scan, this does not."""
+    with _LIB_LOCK:
+        lib = load_library()
+    total = downloaded = stop = err = pending = 0
+    err_by_code = {}
+    for art in lib.get("artists", []):
+        for alb in art.get("albums", []):
+            for trk in alb.get("tracks", []):
+                total += 1
+                if trk.get("downloaded"):
+                    downloaded += 1
+                    continue
+                code = str(trk.get("error_code") or "").strip()
+                if code == "ERR-3":
+                    stop += 1
+                elif code:
+                    err += 1
+                    err_by_code[code] = err_by_code.get(code, 0) + 1
+                else:
+                    pending += 1
+    return {"total": total, "downloaded": downloaded, "stoplist": stop,
+            "errors": err, "err_by_code": err_by_code, "pending": pending}
+
+
+_TOTALS_CACHE = {"key": None, "data": None}
+
+
+def library_totals_cached():
+    """library_totals() memoised by library.json's (mtime_ns, size): the
+    /api/status poll runs every 2 s and the tree walk would parse the
+    whole JSON each time; a changed file recomputes immediately."""
+    try:
+        st = os.stat(_LIBRARY_PATH)
+        key = (st.st_mtime_ns, st.st_size)
+    except OSError:
+        key = None
+    if _TOTALS_CACHE["key"] != key or _TOTALS_CACHE["data"] is None:
+        _TOTALS_CACHE["data"] = library_totals()
+        _TOTALS_CACHE["key"] = key
+    return _TOTALS_CACHE["data"]
+
+
 def repair_library_files(cfg):
     """«Кнопка сканирования папки чинит всё»: apply the dedup rules to an
     EXISTING library without any source access.

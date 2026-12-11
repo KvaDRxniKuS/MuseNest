@@ -2290,6 +2290,25 @@ async function loadJobResult(jobId, jobName) {
   }
 }
 
+function renderTotals(totals) {
+  // The «Всего» card (0.5.62): of every track of every artist — how many
+  // are in the library, skipped by the stop lists, died to errors (each
+  // code broken out in the tooltip) and how many are still pending.
+  const totalEl = document.getElementById("stTotal");
+  const detailEl = document.getElementById("stTotalDetail");
+  if (!totalEl || !totals) return;
+  totalEl.textContent = String(totals.total || 0);
+  if (!detailEl) return;
+  const codes = totals.err_by_code || {};
+  const tooltip = Object.keys(codes).sort()
+    .map(c => `ERR-${String(c).replace(/^ERR-/, "")}: ${codes[c]}`)
+    .join("\n") || "—";
+  detailEl.innerHTML =
+    `📚 ${totals.downloaded || 0} · 🚫 ${totals.stoplist || 0}` +
+    ` · ⚠️ ${totals.errors || 0} · ⏳ ${totals.pending || 0}`;
+  detailEl.title = tooltip;
+}
+
 async function pollStatus() {
   try {
     const res = await fetch(`/api/status?_t=${Date.now()}`);
@@ -2297,6 +2316,7 @@ async function pollStatus() {
     const st = data.status;
     const jobs = data.jobs || [];
     const bgActive = processBackgroundJobs(jobs);
+    renderTotals(data.totals);
 
     const dot = document.getElementById("runDot");
     const txt = document.getElementById("runText");
