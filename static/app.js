@@ -1276,6 +1276,8 @@ function renderLibraryTree(filter = "") {
             <div class="tree-actions artist-meta" onclick="event.stopPropagation()">
               ${art.fallback_deezer ? `<span class="chip warn-chip" title="${esc(currentLang.startsWith("RU") ? "Каталог: Deezer или MusicBrainz (Spotify недоступен)" : "Catalog from Deezer or MusicBrainz (Spotify unavailable)")}">${ico('warn')}</span>` : ""}
 
+              ${_artistPercentChipHtml(artName)}
+
               <span class="chip" title="Followers">${ico('users')} <b>${esc(art.followers != null ? art.followers.toLocaleString() : '0')}</b></span>
 
               <!-- Genre Subfolder Selector (No more text fields!) -->
@@ -2307,6 +2309,66 @@ function renderTotals(totals) {
     `📚 ${totals.downloaded || 0} · 🚫 ${totals.stoplist || 0}` +
     ` · ⚠️ ${totals.errors || 0} · ⏳ ${totals.pending || 0}`;
   detailEl.title = tooltip;
+  window.__totals = totals || null;
+  updateArtistPercentChips();
+}
+
+function _artistStat(artName) {
+  // Per-artist stats from the totals payload (0.5.63): percent of the
+  // ELIGIBLE tracks on disk — stop-listed ones leave the denominator, and
+  // the classification is live (a blacklist edit recalculates at once).
+  const by = (window.__totals && window.__totals.by_artist) || {};
+  return by[String(artName || "").trim()] || null;
+}
+
+function _artistPercentChipHtml(artName) {
+  const st = _artistStat(artName);
+  const pct = st ? st.percent : null;
+  const isRu = currentLang.startsWith("RU");
+  const title = st
+    ? (isRu
+        ? `Скачано ${st.downloaded} из ${st.eligible} подходящих ` +
+          `(стоп-листы: ${st.stoplist}, ошибки: ${st.errors}, ` +
+          `ожидают: ${st.pending}) — 100 %, когда всё, что прошло ` +
+          `стоп-листы, на диске`
+        : `Downloaded ${st.downloaded} of ${st.eligible} eligible ` +
+          `(stop-listed: ${st.stoplist}, errors: ${st.errors}, ` +
+          `pending: ${st.pending}) — 100 % when everything that passes ` +
+          `the stop lists is on disk`)
+    : (isRu ? "Процент скачанных (по подходящим трекам)" :
+              "Downloaded percent (of eligible tracks)");
+  const val = pct == null ? "—" : pct + "%";
+  const color = pct != null && pct >= 100 ? "var(--accent)" : "";
+  return `<span class="chip artist-percent-chip" ` +
+    `data-artist="${encodeURIComponent(artName)}" title="${esc(title)}">` +
+    `${ico('disc')} <b class="artist-percent-value" ` +
+    `style="${color ? "color:" + color : ""}">${esc(val)}</b></span>`;
+}
+
+function updateArtistPercentChips() {
+  // Refresh the per-artist percent chips in place — pollStatus (2 s) may
+  // deliver new totals while the tree stays rendered.
+  document.querySelectorAll(".artist-percent-chip").forEach(chip => {
+    const artName = decodeURIComponent(chip.dataset.artist || "");
+    const st = _artistStat(artName);
+    const valEl = chip.querySelector(".artist-percent-value");
+    if (!valEl) return;
+    if (!st) {
+      valEl.textContent = "—";
+      valEl.style.color = "";
+      return;
+    }
+    valEl.textContent = st.percent + "%";
+    valEl.style.color = st.percent >= 100 ? "var(--accent)" : "";
+    const isRu = currentLang.startsWith("RU");
+    chip.title = isRu
+      ? `Скачано ${st.downloaded} из ${st.eligible} подходящих ` +
+        `(стоп-листы: ${st.stoplist}, ошибки: ${st.errors}, ` +
+        `ожидают: ${st.pending})`
+      : `Downloaded ${st.downloaded} of ${st.eligible} eligible ` +
+        `(stop-listed: ${st.stoplist}, errors: ${st.errors}, ` +
+        `pending: ${st.pending})`;
+  });
 }
 
 async function pollStatus() {

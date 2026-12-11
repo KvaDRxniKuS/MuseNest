@@ -23,6 +23,22 @@ def _trk(name, **flags):
     return t
 
 
+class _CfgPatchHelper:
+    """Перенаправляет cfg_mod.CONFIG_PATH во временный файл (ключ кеша
+    агрегата смотрит на его mtime) с возвратом настоящего пути в конце."""
+
+    def __init__(self, cfg_mod, box):
+        self._cfg_mod = cfg_mod
+        self._box = box
+        self._orig = cfg_mod.CONFIG_PATH
+
+    def set_tmp_config(self, path):
+        self._cfg_mod.CONFIG_PATH = path
+
+    def stop(self):
+        self._cfg_mod.CONFIG_PATH = self._orig
+
+
 class LibraryTotals(unittest.TestCase):
 
     def setUp(self):
@@ -33,16 +49,17 @@ class LibraryTotals(unittest.TestCase):
         lib_mod._TOTALS_CACHE["data"] = None
         # нормализация дерева сверяет артистов с конфигом — даём «Артиста»
         self._load_cfg = cfg_mod.load_config
-        patcher = mock.patch.object(
-            cfg_mod, "load_config",
-            return_value={"save_folder": tempfile.mkdtemp(),
-                          "artists": [{"name": "Артист",
-                                       "genre_path": ""}]})
+        self._cfg = {"save_folder": tempfile.mkdtemp(),
+                     "artists": [{"name": "Артист", "genre_path": ""}]}
+        patcher = mock.patch.object(cfg_mod, "load_config",
+                                    side_effect=lambda: dict(self._cfg))
         patcher.start()
         self.addCleanup(patcher.stop)
+        self._cfg_patcher = _CfgPatchHelper(cfg_mod, self._cfg)
 
     def tearDown(self):
         cfg_mod.load_config = self._load_cfg
+        self._cfg_patcher.stop()
         shutil.rmtree(os.path.dirname(lib_mod._LIBRARY_PATH),
                       ignore_errors=True)
         lib_mod._LIBRARY_PATH = self._lib_path
@@ -104,6 +121,82 @@ class LibraryTotals(unittest.TestCase):
         second = lib_mod.library_totals_cached()
         self.assertEqual(second["total"], 2)
         self.assertEqual(second["stoplist"], 1)
+
+    def test_by_artist_percent_excludes_stoplisted(self):
+        # «процент скачанных ЗА ВЫЧЕТОМ стоп-листных»: eligible = total -
+        # stoplist; 100 %, когда все подходящие на диске; eligible=0 -> 100
+        self._seed([
+            _trk("Ok", downloaded=True),
+            _trk("Stop", error_code="ERR-3", no_match=True),
+            _trk("Err", error_code="ERR-2", no_match=True),
+            _trk("Fresh"),
+        ])
+
+        t = lib_mod.library_totals()
+
+        a = t["by_artist"]["Артист"]
+        self.assertEqual(a["total"], 4)
+        self.assertEqual(a["downloaded"], 1)
+        self.assertEqual(a["stoplist"], 1)
+        self.assertEqual(a["eligible"], 3)
+        self.assertEqual(a["percent"], 33)
+
+    def test_perfect_artist_is_100(self):
+        self._seed([_trk("A", downloaded=True), _trk("B", downloaded=True)])
+
+        a = lib_mod.library_totals()["by_artist"]["Артист"]
+
+        self.assertEqual(a["percent"], 100)
+        self.assertEqual(a["eligible"], 2)
+
+    def test_all_stoplisted_is_vacuously_100(self):
+        self._seed([_trk("Only", error_code="ERR-3", no_match=True)])
+
+        a = lib_mod.library_totals()["by_artist"]["Артист"]
+
+        self.assertEqual(a["eligible"], 0)
+        self.assertEqual(a["percent"], 100)
+
+    def test_live_blacklist_reclassifies_pending_without_rescan(self):
+        # «при обновлении стоп листов - пересчитывается»: pending трек,
+        # подходящий НОВОМУ стоп-листу, уходит из знаменателя сразу
+        self._seed([_trk("Song", downloaded=True),
+                    _trk("Song (Slowed)")])
+        first = lib_mod.library_totals()
+        self.assertEqual(first["by_artist"]["Артист"]["percent"], 50)
+
+        # стоп-лист обновился (config mtime + новый конфиг)
+        cfg_path = os.path.join(tempfile.mkdtemp(), "config.json")
+        self._cfg_patcher.set_tmp_config(cfg_path)
+        with open(cfg_path, "w", encoding="utf-8") as f:
+            f.write("{}")
+        self._cfg["blacklist"] = ["slowed"]
+        second = lib_mod.library_totals_cached()
+
+        a = second["by_artist"]["Артист"]
+        self.assertEqual(a["stoplist"], 1)          # Song 2 теперь стоп
+        self.assertEqual(a["eligible"], 1)
+        self.assertEqual(a["percent"], 100)         # остальное скачано
+
+    def test_config_change_invalidates_the_cache(self):
+        cfg_path = os.path.join(tempfile.mkdtemp(), "config.json")
+        self._cfg_patcher.set_tmp_config(cfg_path)
+        with open(cfg_path, "w", encoding="utf-8") as f:
+            f.write("{}")
+        self._seed([_trk("X", downloaded=True)])
+        lib_mod.library_totals_cached()
+        first_obj = lib_mod._TOTALS_CACHE["data"]
+
+        import time
+        with open(cfg_path, "a", encoding="utf-8") as f:
+            f.write(" ")
+        time.sleep(0.01)
+        self._seed([_trk("X", downloaded=True), _trk("Y")])
+        second_obj = lib_mod.library_totals_cached()
+
+        self.assertIsNot(first_obj, second_obj,
+                         "изменение библиотеки пересчитывает сразу")
+        self.assertEqual(second_obj["total"], 2)
 
     def test_status_endpoint_exposes_totals(self):
         self._seed([_trk("Ok", downloaded=True),

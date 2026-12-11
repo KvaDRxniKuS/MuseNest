@@ -17,6 +17,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from core import library as lib_mod  # noqa: E402
 from core import config as cfg_mod  # noqa: E402
 from core import db as db_mod  # noqa: E402
+from core import verifier as ver_mod  # noqa: E402
 
 
 def _touch(path, mtime=None):
@@ -45,6 +46,11 @@ class RepairLibrary(unittest.TestCase):
                                     return_value=dict(self._cfg))
         patcher.start()
         self.addCleanup(patcher.stop)
+        # seeded files are fake bytes: make the verifier see real audio
+        dur = mock.patch.object(lib_mod, "_audio_duration_seconds",
+                                return_value=210.0)
+        dur.start()
+        self.addCleanup(dur.stop)
 
     def tearDown(self):
         cfg_mod.load_config = self._load_cfg
@@ -154,6 +160,10 @@ class RepairLibrary(unittest.TestCase):
 class StopListCleanup(unittest.TestCase):
 
     def setUp(self):
+        self._dur = mock.patch.object(lib_mod, "_audio_duration_seconds",
+                                      return_value=210.0)
+        self._dur.start()
+        self.addCleanup(self._dur.stop)
         self._lib_path = lib_mod._LIBRARY_PATH
         lib_mod._LIBRARY_PATH = os.path.join(tempfile.mkdtemp(),
                                              "library.json")
@@ -242,11 +252,17 @@ class StopListCleanup(unittest.TestCase):
 
 
 class MetadataAudit(unittest.TestCase):
-    """«Сверить файлы» аудит контента (0.5.59): подкасты/интервью, скачанные
-    ВМЕСТО трека, обклеены правильными ID3-тегами — единственный честный
-    сигнал это длительность аудио против duration_ms из метаданных."""
+    """Верификация контента (0.5.63, раньше аудит 0.5.59): подкасты/
+    интервью/концерты, скачанные ВМЕСТО трека, обклеены правильными
+    ID3-тегами — честные сигналы: длительность аудио против duration_ms
+    и читаемость файла. С 0.5.63 нечитаемый мусор УДАЛЯЕТСЯ (раньше
+    переживал как «нет вердикта») — это битый файл, не песня."""
 
     def setUp(self):
+        self._dur = mock.patch.object(lib_mod, "_audio_duration_seconds",
+                                      return_value=210.0)
+        self._dur.start()
+        self.addCleanup(self._dur.stop)
         self._lib_path = lib_mod._LIBRARY_PATH
         lib_mod._LIBRARY_PATH = os.path.join(tempfile.mkdtemp(),
                                              "library.json")
@@ -333,14 +349,18 @@ class MetadataAudit(unittest.TestCase):
         self.assertEqual(res["metadata_deleted"], 0)
         self.assertTrue(os.path.exists(f))
 
-    def test_unreadable_audio_is_never_deleted(self):
-        # мусорные байты — mutagen вернёт None; вердикта нет, файл живёт
+    def test_unreadable_garbage_is_deleted(self):
+        # мусорные байты — mutagen вернёт None: это битый файл, верификатор
+        # удаляет его (строка и дерево сбрасываются — перекачается)
+        self._dur.stop()          # пусть verify увидит реальные байты
         self._seed_tree()
         f = self._seed_row()
         res = lib_mod.repair_library_files(self._cfg)
 
-        self.assertEqual(res["metadata_deleted"], 0)
-        self.assertTrue(os.path.exists(f))
+        self.assertEqual(res["metadata_deleted"], 1)
+        self.assertEqual(res["verified_bad"], 1)
+        self.assertFalse(os.path.exists(f))
+        self.assertIsNone(db_mod.get_row_by_spotify_id("sp-audit-1"))
 
     def test_a_track_metadata_longer_than_20min_is_deleted(self):
         # сам «трек» в метаданных — часовой эпизод подкаста (ветка Zvuk
@@ -352,6 +372,94 @@ class MetadataAudit(unittest.TestCase):
         self.assertEqual(res["metadata_deleted"], 1)
         self.assertFalse(os.path.exists(f))
         self.assertIsNone(db_mod.get_row_by_spotify_id("sp-audit-1"))
+
+
+class VerificationStage(unittest.TestCase):
+    """Этап 4 ремонта — верификатор (0.5.63): прохождение ставит метку
+    (дерево + COMM в файле), метка ТЕКУЩЕЙ версии делает файл «дёшево
+    пропускаемым», бамп версии заставляет перепроверить."""
+
+    def setUp(self):
+        self._lib_path = lib_mod._LIBRARY_PATH
+        lib_mod._LIBRARY_PATH = os.path.join(tempfile.mkdtemp(),
+                                             "library.json")
+        self._db = db_mod.DB_PATH
+        db_mod.DB_PATH = os.path.join(tempfile.mkdtemp(), "tracks.db")
+        db_mod.init()
+        self.dir = tempfile.mkdtemp()
+        self._load_cfg = cfg_mod.load_config
+        self._cfg = {"save_folder": self.dir,
+                     "artists": [{"name": "Артист", "genre_path": ""}]}
+        patcher = mock.patch.object(cfg_mod, "load_config",
+                                    return_value=dict(self._cfg))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def tearDown(self):
+        cfg_mod.load_config = self._load_cfg
+        shutil.rmtree(os.path.dirname(lib_mod._LIBRARY_PATH),
+                      ignore_errors=True)
+        lib_mod._LIBRARY_PATH = self._lib_path
+        db_mod.DB_PATH = self._db
+        shutil.rmtree(self.dir, ignore_errors=True)
+
+    def _seed(self, track="Song"):
+        """Реально открываемый mutagen файл (ID3v2-заголовок) + строка БД
+        + дерево; длительность мокается в самих тестах."""
+        path = os.path.join(self.dir, "Артист", "Album", "%s.mp3" % track)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "wb") as f:
+            f.write(b"ID3\x03\x00\x00" + b"\x00" * 8)
+        db_mod.add_track("Артист", track, "sp-ver-1", "vid0000001",
+                         path, 210000)
+        lib_mod.save_library({"artists": [{
+            "name": "Артист", "id": "a-1", "albums": [
+                {"id": "al-1", "name": "Album", "album_type": "album",
+                 "tracks": [{"id": "t-1", "name": track,
+                             "downloaded": True}]}]}]})
+        return path
+
+    def test_passing_file_gets_the_tree_mark_and_counts(self):
+        f = self._seed()
+        with mock.patch.object(lib_mod, "_audio_duration_seconds",
+                               return_value=211.0):
+            res = lib_mod.repair_library_files(self._cfg)
+
+        self.assertEqual(res["verified_ok"], 1)
+        self.assertEqual(res["verified_bad"], 0)
+        self.assertTrue(os.path.exists(f))
+        lib = lib_mod.load_library()
+        trk = lib["artists"][0]["albums"][0]["tracks"][0]
+        self.assertEqual((trk.get("verified") or {}).get("v"),
+                         ver_mod.VERIFIER_VERSION)
+
+    def test_current_stamp_skips_the_file_cheaply(self):
+        f = self._seed()
+        self.assertTrue(ver_mod.write_stamp(f))
+        # no duration mock: a real mutagen read would fail on the fake
+        # payload — the cheap skip must not even try
+        res = lib_mod.repair_library_files(self._cfg)
+
+        self.assertEqual(res["verified_ok"], 1)
+        self.assertEqual(res["verified_bad"], 0)
+        lib = lib_mod.load_library()
+        trk = lib["artists"][0]["albums"][0]["tracks"][0]
+        self.assertEqual((trk.get("verified") or {}).get("v"),
+                         ver_mod.VERIFIER_VERSION)
+
+    def test_version_bump_reverifies_a_stale_stamp(self):
+        f = self._seed()
+        self.assertTrue(ver_mod.write_stamp(f, version=1))
+        with mock.patch.object(ver_mod, "VERIFIER_VERSION", 2), \
+                mock.patch.object(lib_mod, "_audio_duration_seconds",
+                                  return_value=211.0):
+            res = lib_mod.repair_library_files(self._cfg)
+
+        self.assertEqual(res["verified_ok"], 1)
+        self.assertEqual(ver_mod.read_stamp(f), 2)
+        lib = lib_mod.load_library()
+        trk = lib["artists"][0]["albums"][0]["tracks"][0]
+        self.assertEqual((trk.get("verified") or {}).get("v"), 2)
 
 
 if __name__ == "__main__":

@@ -446,6 +446,26 @@ _CONTENT_MISMATCH_SEC = 90.0
 _CONTENT_MAX_METADATA_SEC = 1200.0
 
 
+def _live_stoplisted(title, artist_name, blacklist_l):
+    """Would the STOP rules refuse this track name TODAY?
+
+    The user's blacklist (substring, lower) OR a vocal-stripped/qualifier
+    variant («Song (Karaoke Version)»). Live (not the stored ERR-3) so a
+    stop-list edit recalculates percentages immediately, without waiting
+    for a scan. Shared by the totals and the repair stage 3."""
+    t_l = str(title or "").lower()
+    if any(b in t_l for b in (blacklist_l or [])):
+        return True
+    base = re.sub(r"\(.*?\)|\[.*?\]", " ", str(title or "")).strip()
+    if not base or base == title:
+        return False
+    try:
+        from . import qualifiers
+        return bool(qualifiers.analyze(title, base, artist_name)["drop"])
+    except Exception:
+        return False
+
+
 def library_totals():
     """Aggregate «Всего» (0.5.62): of EVERY track of EVERY artist —
     how many are in the library (downloaded), how many were skipped by
@@ -453,42 +473,78 @@ def library_totals():
     karaoke/минус/concert rules — the matcher marks both ERR-3), how many
     died to errors (each code broken out) and how many are still pending
     (no verdict yet). The truth lives in the tree: the scan counters
-    («Скачано», «Пропущено») reset each scan, this does not."""
+    («Скачано», «Пропущено») reset each scan, this does not.
+
+    0.5.63: ``by_artist`` carries per-artist stats + percent — «сколько
+    процентов скачано ЗА ВЫЧЕТОМ пропущенных по стоп-листам»: 100 % when
+    every track that survives the stop rules is on disk. Stop-list
+    classification is LIVE (current config), so editing the blacklist
+    recalculates without waiting for a scan. Only non-downloaded
+    stop-listed tracks leave the denominator — a downloaded file that
+    would be refused today stays «downloaded» until «Сверить файлы»
+    removes it (0.5.49/0.5.59)."""
+    try:
+        cfg = cfg_mod.load_config()
+    except Exception:
+        cfg = {}
+    blacklist_l = [b.lower().strip()
+                   for b in (cfg.get("blacklist") or []) if b and b.strip()]
+
     with _LIB_LOCK:
         lib = load_library()
     total = downloaded = stop = err = pending = 0
     err_by_code = {}
+    by_artist = {}
     for art in lib.get("artists", []):
+        art_name = str(art.get("name") or "").strip()
+        a = by_artist.setdefault(art_name, {
+            "total": 0, "downloaded": 0, "stoplist": 0, "errors": 0,
+            "pending": 0})
         for alb in art.get("albums", []):
             for trk in alb.get("tracks", []):
                 total += 1
+                a["total"] += 1
                 if trk.get("downloaded"):
                     downloaded += 1
+                    a["downloaded"] += 1
                     continue
                 code = str(trk.get("error_code") or "").strip()
-                if code == "ERR-3":
+                if code == "ERR-3" or _live_stoplisted(
+                        trk.get("name"), art_name, blacklist_l):
                     stop += 1
+                    a["stoplist"] += 1
                 elif code:
                     err += 1
+                    a["errors"] += 1
                     err_by_code[code] = err_by_code.get(code, 0) + 1
                 else:
                     pending += 1
+                    a["pending"] += 1
+        eligible = a["total"] - a["stoplist"]
+        a["eligible"] = eligible
+        a["percent"] = round(100 * a["downloaded"] / eligible) \
+            if eligible > 0 else 100
     return {"total": total, "downloaded": downloaded, "stoplist": stop,
-            "errors": err, "err_by_code": err_by_code, "pending": pending}
+            "errors": err, "err_by_code": err_by_code, "pending": pending,
+            "by_artist": by_artist}
 
 
 _TOTALS_CACHE = {"key": None, "data": None}
 
 
 def library_totals_cached():
-    """library_totals() memoised by library.json's (mtime_ns, size): the
-    /api/status poll runs every 2 s and the tree walk would parse the
-    whole JSON each time; a changed file recomputes immediately."""
-    try:
-        st = os.stat(_LIBRARY_PATH)
-        key = (st.st_mtime_ns, st.st_size)
-    except OSError:
-        key = None
+    """library_totals() memoised by library.json's AND config.json's
+    (mtime_ns, size): the /api/status poll runs every 2 s and the tree
+    walk would parse the whole JSON each time; a changed library — or a
+    changed stop list (percentages must recalc) — recomputes at once."""
+    key_parts = []
+    for path in (_LIBRARY_PATH, cfg_mod.CONFIG_PATH):
+        try:
+            st = os.stat(path)
+            key_parts.append((st.st_mtime_ns, st.st_size))
+        except OSError:
+            key_parts.append(None)
+    key = tuple(key_parts)
     if _TOTALS_CACHE["key"] != key or _TOTALS_CACHE["data"] is None:
         _TOTALS_CACHE["data"] = library_totals()
         _TOTALS_CACHE["key"] = key
@@ -717,14 +773,18 @@ def repair_library_files(cfg):
         except Exception:
             pass
 
-    # ---- 4. Content audit (0.5.59): a downloaded file whose AUDIO length
-    # contradicts the metadata duration by minutes is not the song the row
-    # promises — podcast episodes/interviews/audiobook chapters got
-    # matched, downloaded and then TAGGED with the track's proper ID3 tags,
-    # so everything looks right except the sound. Same consequence as the
-    # stop-list stage: the file and the tracks.db row are deleted, the
-    # tree status resets, the next scan re-downloads a proper version.
+    # ---- 4. Content audit (0.5.59) — now the general VERIFIER (0.5.63):
+    # every downloaded file is verified against what the row promises
+    # (readable audio, duration vs metadata, ID3 tags, stop qualifiers).
+    # Files already stamped by the CURRENT verifier version are skipped
+    # cheaply; a version bump re-verifies everything («если верификатор
+    # обновился — перепроверяем»). A failed file is deleted with its row
+    # and the tree status resets — the next scan downloads a proper
+    # version, so «запись концерта» can never stay in place of the song.
+    from . import verifier as ver_mod
     metadata_deleted = 0
+    verified_ok = 0
+    verified_bad = 0
     deleted_pairs = set()
     conn = None
     try:
@@ -732,45 +792,53 @@ def repair_library_files(cfg):
         cur = conn.cursor()
         cur.execute("SELECT id, artist, track, filepath, duration_ms "
                     "FROM tracks")
-        for rid, artist, track, fpath, duration_ms in cur.fetchall():
-            expected_s = (duration_ms or 0) / 1000.0
+        rows = cur.fetchall()
+        # tree «verified» marks by (artist_lower, track_lower): the cheap
+        # skip without opening the file.
+        tree_verified = {}
+        with _LIB_LOCK:
+            lib = load_library()
+        for art in lib.get("artists", []):
+            for alb in art.get("albums", []):
+                for trk in alb.get("tracks", []):
+                    if trk.get("downloaded") and \
+                            (trk.get("verified") or {}).get("v") \
+                            == ver_mod.VERIFIER_VERSION:
+                        tree_verified[(str(art.get("name") or "").lower(),
+                                       str(trk.get("name") or "").lower())] \
+                            = True
+        changed_pairs = set()
+        for rid, artist, track, fpath, duration_ms in rows:
+            pair = (str(artist or "").lower(), str(track or "").lower())
             if not fpath or not os.path.exists(fpath):
                 continue          # stale rows are not this stage's business
-            if expected_s >= _CONTENT_MAX_METADATA_SEC:
-                pass              # «track» this long IS the wrong content
+            if tree_verified.get(pair) or \
+                    ver_mod.read_stamp(fpath) == ver_mod.VERIFIER_VERSION:
+                verified_ok += 1
+                if pair not in tree_verified:
+                    changed_pairs.add(pair)   # file-side stamp -> tree mark
+                continue
+            verdict = ver_mod.verify_file(fpath, duration_ms, track, artist)
+            if not verdict["ok"]:
+                try:
+                    os.remove(fpath)
+                    _prune_tree_upward(os.path.dirname(fpath), save_folder)
+                except OSError as e:
+                    status.log.warning("Не удалось удалить непрошедший "
+                                       "верификацию файл %s: %s", fpath, e)
+                cur.execute("DELETE FROM tracks WHERE id=?", (rid,))
+                metadata_deleted += 1
+                verified_bad += 1
+                deleted_pairs.add(pair)
+                status.log.info("Верификация НЕ пройдена (%s): %s — %s "
+                                "[удалён, будет перекачан]",
+                                verdict["code"], artist, track)
             else:
-                if expected_s < 30:
-                    continue      # no confident expectation — never guess
-                actual_s = _audio_duration_seconds(fpath)
-                if actual_s is None:
-                    continue      # unreadable audio — no confident verdict
-                if abs(actual_s - expected_s) < _CONTENT_MISMATCH_SEC:
-                    continue
-            try:
-                os.remove(fpath)
-                _prune_tree_upward(os.path.dirname(fpath), save_folder)
-            except OSError as e:
-                status.log.warning("Не удалось удалить файл с чужим "
-                                   "контентом %s: %s", fpath, e)
-            cur.execute("DELETE FROM tracks WHERE id=?", (rid,))
-            metadata_deleted += 1
-            deleted_pairs.add((str(artist or "").lower(),
-                               str(track or "").lower()))
-            status.log.info("Не-музыкальный контент (подкаст/интервью?): "
-                            "%s — %s [удалён, будет перекачан]",
-                            artist, track)
+                ver_mod.write_stamp(fpath)
+                verified_ok += 1
+                changed_pairs.add(pair)
         conn.commit()
-    except Exception as e:
-        status.log.warning("Аудит контента не удался: %s", e)
-    finally:
-        if conn is not None:
-            try:
-                conn.close()
-            except Exception:
-                pass
-    stats["metadata_deleted"] = metadata_deleted
-    if deleted_pairs:
-        try:
+        if changed_pairs or deleted_pairs:
             with _LIB_LOCK:
                 lib = load_library()
                 changed = False
@@ -786,19 +854,34 @@ def repair_library_files(cfg):
                                 trk["downloaded"] = False
                                 trk["no_match"] = False
                                 trk["error_code"] = ""
+                                trk.pop("verified", None)
+                                changed = True
+                            elif pair in changed_pairs and trk.get("downloaded") \
+                                    and not trk.get("verified"):
+                                trk["verified"] = {
+                                    "v": ver_mod.VERIFIER_VERSION}
                                 changed = True
                 if changed:
                     save_library(lib)
-        except Exception:
-            pass
+    except Exception as e:
+        status.log.warning("Верификация библиотеки не удалась: %s", e)
+    finally:
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
+    stats["metadata_deleted"] = metadata_deleted
+    stats["verified_ok"] = verified_ok
+    stats["verified_bad"] = verified_bad
     if stats["files_deduped"] or stats["tracks_deduped"] \
             or stats["blacklist_deleted"] or stats["metadata_deleted"]:
         status.log.info("Очистка завершена: дублей треков %d, файлов %d, "
                         "записей БД %d, стоп-лист удалено %d, "
-                        "не-музыкальных %d",
+                        "не-музыкальных/чужих %d; верифицировано %d",
                         stats["tracks_deduped"], stats["files_deduped"],
                         stats["db_updated"], stats["blacklist_deleted"],
-                        stats["metadata_deleted"])
+                        stats["metadata_deleted"], stats["verified_ok"])
     return stats
 
 
