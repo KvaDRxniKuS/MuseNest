@@ -433,18 +433,8 @@ def _audio_duration_seconds(path):
         return None
 
 
-# A library track this far off its metadata duration is not the song the
-# row promises. Versions/extended mixes never reach the library (the
-# qualifiers refuse them), so only genuinely wrong content — podcast
-# episodes, interviews, audiobook chapters — stays this far off. The
-# tagger tags whatever it downloaded, so ID3 «Altare — Track» on a
-# two-hour podcast looks correct; duration is the honest signal.
-_CONTENT_MISMATCH_SEC = 90.0
-# …and a «track» whose METADATA itself promises 20+ minutes is not music
-# either (the Zvuk/metadata search can hand back a podcast episode with
-# its own long duration — the file-vs-metadata check is then meaningless).
-_CONTENT_MAX_METADATA_SEC = 1200.0
-
+# Duration thresholds live in core/verifier.py now (0.5.63) — the repair
+# stage verifies through verify_file().
 
 def _live_stoplisted(title, artist_name, blacklist_l):
     """Would the STOP rules refuse this track name TODAY?

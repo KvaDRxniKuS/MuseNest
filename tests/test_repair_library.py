@@ -333,7 +333,7 @@ class MetadataAudit(unittest.TestCase):
         self._seed_tree()
         f = self._seed_row()                      # 210 с ожидается
         with mock.patch.object(lib_mod, "_audio_duration_seconds",
-                               return_value=280.0):   # 70 с — не подкаст
+                               return_value=230.0):   # 20 с — не подкаст
             res = lib_mod.repair_library_files(self._cfg)
 
         self.assertEqual(res["metadata_deleted"], 0)

@@ -27,8 +27,10 @@ import re
 VERIFIER_VERSION = 1
 
 # Same content thresholds as the repair stage 4 (0.5.59) — the verifier is
-# the generalized system behind that one-off audit.
-CONTENT_MISMATCH_SEC = 90.0
+# the generalized system behind that one-off audit. Deviation cap per the
+# user's rule (0.5.64): a library file may be at most 30 s off the metadata
+# duration — 90 s was half of a 3-minute song.
+CONTENT_MISMATCH_SEC = 30.0
 CONTENT_MAX_METADATA_SEC = 1200.0
 # Below this the metadata gives no confident expectation: only the tags
 # are checked (and the file is still stamped — nothing better to compare).
@@ -131,8 +133,9 @@ def verify_file(filepath, expected_duration_ms, track_name, artist_name):
         return verdict
 
     if expected_s >= MIN_CONFIDENT_SEC and \
-            abs(actual - expected_s) >= CONTENT_MISMATCH_SEC:
+            abs(actual - expected_s) > CONTENT_MISMATCH_SEC:
         # Concert recordings and podcast episodes: hours vs minutes.
+        # «не больше 30 с» — exactly 30 is allowed, 31 is not.
         verdict["code"] = "duration"
         return verdict
 

@@ -58,9 +58,23 @@ class VerifyFile(unittest.TestCase):
 
     def test_small_deviation_passes(self):
         f = _id3_file(self.tmp, artist="Altare", title="Shine")
-        with self._with_duration(280.0):     # 70 s — radio edits differ
+        with self._with_duration(235.0):     # 25 s — radio edits differ
             v = ver.verify_file(f, 210000, "Shine", "Altare")
         self.assertTrue(v["ok"])
+
+    def test_exactly_30s_is_allowed(self):
+        # «расхождение должно быть не больше 30с» — 30 включительно
+        f = _id3_file(self.tmp, artist="Altare", title="Shine")
+        with self._with_duration(240.0):     # 30 s exactly
+            v = ver.verify_file(f, 210000, "Shine", "Altare")
+        self.assertTrue(v["ok"])
+
+    def test_31s_is_rejected(self):
+        f = _id3_file(self.tmp, artist="Altare", title="Shine")
+        with self._with_duration(241.0):     # 31 s — too far off
+            v = ver.verify_file(f, 210000, "Shine", "Altare")
+        self.assertFalse(v["ok"])
+        self.assertEqual(v["code"], "duration")
 
     def test_podcast_length_metadata_fails_by_itself(self):
         f = _id3_file(self.tmp, artist="Altare", title="Episode")
