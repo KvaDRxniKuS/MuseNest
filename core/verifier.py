@@ -108,15 +108,20 @@ def _tag_matches(frame_value, expected):
 
 
 def verify_file(filepath, expected_duration_ms, track_name, artist_name):
-    """Full verdict: ``{"ok": bool, "code": str, "duration": float|None,
-    "verifier": VERIFIER_VERSION}``. ``code`` explains a failure:
-    unreadable / missing / metadata / duration / tags."""
-    verdict = {"ok": False, "code": "missing", "duration": None,
+    """Full verdict: ``{"ok": bool, "code": str, "detail": str,
+    "duration": float|None, "verifier": VERIFIER_VERSION}``.
+
+    ``code`` is the machine reason (unreadable / missing / metadata /
+    duration / tags); ``detail`` is the human-readable line for the
+    replacement log («логи замены верификатором с указанием причины»)."""
+    verdict = {"ok": False, "code": "missing", "detail": "", "duration": None,
                "verifier": VERIFIER_VERSION}
     if not filepath or not os.path.exists(filepath):
+        verdict["detail"] = "файл отсутствует на диске: %s" % filepath
         return verdict
     if os.path.getsize(filepath) <= 0:
         verdict["code"] = "unreadable"
+        verdict["detail"] = "файл пустой (0 байт): %s" % filepath
         return verdict
 
     from . import library as lib_mod
@@ -124,12 +129,17 @@ def verify_file(filepath, expected_duration_ms, track_name, artist_name):
     verdict["duration"] = actual
     if actual is None:
         verdict["code"] = "unreadable"
+        verdict["detail"] = ("файл не читается как аудио (битый или "
+                             "не аудио вовсе): %s") % filepath
         return verdict
 
     expected_s = (expected_duration_ms or 0) / 1000.0
     if expected_s >= CONTENT_MAX_METADATA_SEC:
         # The METADATA itself promises a podcast-length «track».
         verdict["code"] = "metadata"
+        verdict["detail"] = (
+            "в метаданных «длительность» %d с (дольше 20 минут) — это не "
+            "трек, а эпизод подкаста/книги из источника") % round(expected_s)
         return verdict
 
     if expected_s >= MIN_CONFIDENT_SEC and \
@@ -137,6 +147,11 @@ def verify_file(filepath, expected_duration_ms, track_name, artist_name):
         # Concert recordings and podcast episodes: hours vs minutes.
         # «не больше 30 с» — exactly 30 is allowed, 31 is not.
         verdict["code"] = "duration"
+        verdict["detail"] = (
+            "аудио %.0f с против метаданных %.0f с — расхождение %.0f с "
+            "превышает допуск %d с (концерт/подкаст/перезаливка)") \
+            % (actual, expected_s, abs(actual - expected_s),
+               int(CONTENT_MISMATCH_SEC))
         return verdict
 
     # ID3 sanity: the tags must agree with the row (our own tagger wrote
@@ -153,6 +168,14 @@ def verify_file(filepath, expected_duration_ms, track_name, artist_name):
             title_ok = _tag_matches(got_title, track_name)
             if art_ok is False or title_ok is False:
                 verdict["code"] = "tags"
+                if art_ok is False:
+                    verdict["detail"] = ("тег «исполнитель» в файле = «%s», "
+                                         "ожидался «%s»") \
+                        % (got_artist.strip() or "(пусто)", artist_name)
+                else:
+                    verdict["detail"] = ("тег «название» в файле = «%s», "
+                                         "ожидалось «%s»") \
+                        % (got_title.strip() or "(пусто)", track_name)
                 return verdict
 
     # NOTE: qualifier checks on the NAME are not the verifier's business —

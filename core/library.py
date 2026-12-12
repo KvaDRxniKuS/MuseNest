@@ -775,6 +775,8 @@ def repair_library_files(cfg):
     metadata_deleted = 0
     verified_ok = 0
     verified_bad = 0
+    already_stamped = 0
+    verified_by_code = {}
     deleted_pairs = set()
     conn = None
     try:
@@ -805,6 +807,7 @@ def repair_library_files(cfg):
             if tree_verified.get(pair) or \
                     ver_mod.read_stamp(fpath) == ver_mod.VERIFIER_VERSION:
                 verified_ok += 1
+                already_stamped += 1
                 if pair not in tree_verified:
                     changed_pairs.add(pair)   # file-side stamp -> tree mark
                 continue
@@ -819,14 +822,22 @@ def repair_library_files(cfg):
                 cur.execute("DELETE FROM tracks WHERE id=?", (rid,))
                 metadata_deleted += 1
                 verified_bad += 1
+                verified_by_code[verdict["code"]] = \
+                    verified_by_code.get(verdict["code"], 0) + 1
                 deleted_pairs.add(pair)
-                status.log.info("Верификация НЕ пройдена (%s): %s — %s "
-                                "[удалён, будет перекачан]",
-                                verdict["code"], artist, track)
+                # Лог замены с указанием причины: почему файл не считается
+                # тем самым треком и что произойдёт дальше.
+                status.log.info(
+                    "Замена верификатором (%s): %s — %s — %s; файл удалён, "
+                    "перекачается при следующем скане",
+                    verdict["code"], artist, track, verdict["detail"])
             else:
                 ver_mod.write_stamp(fpath)
                 verified_ok += 1
                 changed_pairs.add(pair)
+                status.log.debug(
+                    "Верификация пройдена (v%d): %s — %s (%s)",
+                    ver_mod.VERIFIER_VERSION, artist, track, fpath)
         conn.commit()
         if changed_pairs or deleted_pairs:
             with _LIB_LOCK:
@@ -864,6 +875,20 @@ def repair_library_files(cfg):
     stats["metadata_deleted"] = metadata_deleted
     stats["verified_ok"] = verified_ok
     stats["verified_bad"] = verified_bad
+    stats["verified_by_code"] = verified_by_code
+    stats["already_stamped"] = already_stamped
+    if metadata_deleted:
+        reasons = ", ".join("%s: %d" % (c, n) for c, n in
+                            sorted(verified_by_code.items()))
+        status.log.info("Верификация: проверено %d, пройдено %d "
+                        "(из них помечены ранее %d), удалено %d [%s] — "
+                        "замены перекачаются при следующем скане",
+                        verified_ok + verified_bad, verified_ok,
+                        already_stamped, verified_bad, reasons)
+    elif already_stamped:
+        status.log.info("Верификация: все %d файлов уже помечены v%d "
+                        "— перепроверка не требуется",
+                        already_stamped, ver_mod.VERIFIER_VERSION)
     if stats["files_deduped"] or stats["tracks_deduped"] \
             or stats["blacklist_deleted"] or stats["metadata_deleted"]:
         status.log.info("Очистка завершена: дублей треков %d, файлов %d, "

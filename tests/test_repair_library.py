@@ -447,6 +447,48 @@ class VerificationStage(unittest.TestCase):
         self.assertEqual((trk.get("verified") or {}).get("v"),
                          ver_mod.VERIFIER_VERSION)
 
+    def test_replacement_log_carries_the_reason(self):
+        # «давай писать логи замены верификатором с указанием причины»:
+        # в логе — код причины И человекочитаемое объяснение (длительности
+        # с обеих сторон, допуск), и судьба файла.
+        f = self._seed(track="Song")
+        with mock.patch.object(lib_mod, "_audio_duration_seconds",
+                               return_value=3600.0), \
+                mock.patch.object(lib_mod.status, "log") as fake_log:
+            res = lib_mod.repair_library_files(self._cfg)
+
+        self.assertEqual(res["verified_bad"], 1)
+        messages = [c.args[0] % c.args[1:] if c.args else ""
+                    for c in fake_log.info.call_args_list]
+        repl = [m for m in messages if "Замена верификатором" in m]
+        self.assertTrue(repl, "замена должна быть в логе: %s" % messages)
+        line = repl[0]
+        self.assertIn("duration", line, "код причины: %s" % line)
+        self.assertIn("Артист — Song", line, "кто заменяется: %s" % line)
+        self.assertIn("аудио 3600 с против метаданных 210 с", line,
+                      "человеческая причина: %s" % line)
+        self.assertIn("допуск 30 с", line, "порог в логе: %s" % line)
+        self.assertIn("перекачается", line, "судьба файла: %s" % line)
+
+        # счётчики по причинам + итоговая сводка
+        self.assertEqual(res["verified_by_code"], {"duration": 1})
+        summary = [m for m in messages if "Верификация: проверено" in m]
+        self.assertTrue(summary)
+        self.assertIn("duration: 1", summary[0])
+
+    def test_fully_stamped_library_reports_no_recheck(self):
+        # все файлы уже помечены текущей версией: понятная сводка «не нужна»
+        f = self._seed()
+        self.assertTrue(ver_mod.write_stamp(f))
+        with mock.patch.object(lib_mod.status, "log") as fake_log:
+            res = lib_mod.repair_library_files(self._cfg)
+
+        self.assertEqual(res["already_stamped"], 1)
+        messages = [c.args[0] % c.args[1:] if c.args else ""
+                    for c in fake_log.info.call_args_list]
+        self.assertTrue(any("перепроверка не требуется" in m
+                            for m in messages), messages)
+
     def test_version_bump_reverifies_a_stale_stamp(self):
         f = self._seed()
         self.assertTrue(ver_mod.write_stamp(f, version=1))

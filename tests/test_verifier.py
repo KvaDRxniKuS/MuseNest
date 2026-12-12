@@ -98,6 +98,34 @@ class VerifyFile(unittest.TestCase):
         self.assertFalse(v["ok"])
         self.assertEqual(v["code"], "unreadable")
 
+    def test_every_failure_carries_a_human_detail(self):
+        # «логи замены с указанием причины»: у каждого не-ок вердикта есть
+        # человекочитаемое detail
+        cases = []
+        path = os.path.join(self.tmp, "g.mp3")
+        with open(path, "wb") as f:
+            f.write(b"mp3")
+        cases.append((ver.verify_file(path, 210000, "Shine", "Altare"),
+                      "unreadable"))
+        cases.append((ver.verify_file(os.path.join(self.tmp, "no.mp3"),
+                                      210000, "Shine", "Altare"), "missing"))
+        id3f = _id3_file(self.tmp, artist="Altare", title="Shine")
+        with self._with_duration(3600.0):
+            cases.append((ver.verify_file(id3f, 210000, "Shine", "Altare"),
+                          "duration"))
+        with self._with_duration(210.0):
+            cases.append((ver.verify_file(id3f, 3600000, "Shine", "Altare"),
+                          "metadata"))
+        badf = _id3_file(self.tmp, artist="Other", title="Shine")
+        with self._with_duration(211.0):
+            cases.append((ver.verify_file(badf, 210000, "Shine", "Altare"),
+                          "tags"))
+        for v, code in cases:
+            self.assertFalse(v["ok"], code)
+            self.assertEqual(v["code"], code)
+            self.assertTrue(v["detail"],
+                            "%s вердикт без объяснения: %r" % (code, v))
+
     def test_missing_file_fails(self):
         v = ver.verify_file(os.path.join(self.tmp, "nope.mp3"), 210000,
                             "Shine", "Altare")
