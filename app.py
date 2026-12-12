@@ -583,7 +583,7 @@ def artist_search():
 
 @app.route("/api/library", methods=["GET"])
 def get_library():
-    resp = jsonify(lib_mod.load_library())
+    resp = jsonify(lib_mod.attach_source_urls(lib_mod.load_library()))
     resp.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
     return resp
 

@@ -46,6 +46,7 @@ const _ICON_PATHS = {
   headphones: '<path d="M3 18v-6a9 9 0 0 1 18 0v6"/><path d="M21 19a2 2 0 0 1-2 2h-1a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2h3v3zM3 19a2 2 0 0 0 2 2h1a2 2 0 0 0 2-2v-3a2 2 0 0 0-2-2H3v3z"/>',
   bolt: '<path d="M13 2L3 14h9l-1 8 10-12h-9l1-8z"/>',
   ban: '<circle cx="12" cy="12" r="10"/><path d="M4.93 4.93l14.14 14.14"/>',
+  link: '<path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>',
   warn: '<path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><path d="M12 9v4"/><path d="M12 17h.01"/>',
   plus: '<path d="M12 5v14"/><path d="M5 12h14"/>',
   x: '<path d="M18 6L6 18"/><path d="M6 6l12 12"/>',
@@ -1036,6 +1037,27 @@ async function moveFolderCategory(oldPath, targetParentPath) {
 
 /* ------------------------- Collapsible Folder Tree render engine ------------------------ */
 
+function _trackSourcePillHtml(trk) {
+  // The downloader-page button (0.5.66): YouTube watch page or Zvuk track
+  // page — «иначе приходится открывать мп3 блокнотом и вырывать ссылку».
+  if (!trk || !trk.source_url) return "";
+  const isRu = currentLang.startsWith("RU");
+  const where = trk.source === "zvuk" ? "Zvuk" : "YouTube";
+  const title = isRu ? "Открыть страницу загрузчика (" + where + ")"
+                     : "Open the downloader page (" + where + ")";
+  return '<a class="source-pill" href="' + esc(trk.source_url) + '"' +
+    ' target="_blank" rel="noopener" onclick="event.stopPropagation()"' +
+    ' title="' + esc(title) + '"' +
+    ' style="cursor: pointer; padding: 1px 5px; border-radius: 8px;' +
+    ' font-size: 0.6rem; display: inline-flex; align-items: center;' +
+    ' gap: 2px; transition: all 0.15s ease;' +
+    ' background: rgba(139,92,246,0.08);' +
+    ' border: 1px solid rgba(139,92,246,0.25); color:var(--text-muted);"' +
+    ' onmouseover="this.style.borderColor=\'#8b5cf6\'; this.style.color=\'#8b5cf6\'"' +
+    ' onmouseout="this.style.borderColor=\'rgba(139,92,246,0.25)\';' +
+    ' this.style.color=\'var(--text-muted)\'">' + ico('link') + '</a>';
+}
+
 function renderLibraryTree(filter = "") {
   renderTargetFolder();  // folders may have appeared/vanished with the tree
   const container = document.getElementById("libraryContainer");
@@ -1403,6 +1425,7 @@ function renderLibraryTree(filter = "") {
                 
                 <!-- Right: Force track + Ignore -->
                 <div style="display: flex; align-items: center; gap: 8px; flex-shrink: 0;" onclick="event.stopPropagation()">
+                  ${_trackSourcePillHtml(trk)}
                   <span class="force-pill" onclick="forceDownloadTrack('${esc(artId)}', '${esc(albId)}', '${esc(trkId)}', '${esc(artName)}')" title="${esc(currentLang.startsWith("RU") ? "Форс-загрузка трека" : "Force-download track")}" style="cursor: pointer; padding: 1px 5px; border-radius: 8px; font-size: 0.6rem; font-weight: 500; display: inline-flex; align-items: center; gap: 2px; transition: all 0.15s ease; background: rgba(56,189,248,0.08); border: 1px solid rgba(56,189,248,0.25); color:var(--text-muted);" onmouseover="this.style.borderColor='#38bdf8'; this.style.color='#38bdf8'" onmouseout="this.style.borderColor='rgba(56,189,248,0.25)'; this.style.color='var(--text-muted)'">
                     ${ico('bolt')}
                   </span>

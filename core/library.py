@@ -436,6 +436,49 @@ def _audio_duration_seconds(path):
 # Duration thresholds live in core/verifier.py now (0.5.63) — the repair
 # stage verifies through verify_file().
 
+def attach_source_urls(lib):
+    """Annotate tree tracks with the DOWNLOADER page link (0.5.66): the
+    YouTube watch page (from tracks.db youtube_id) or the Zvuk track page
+    (zvuk- ids are self-describing) — the UI shows it as a button, so the
+    user doesn't open an mp3 in a text editor to pull the link out.
+    Mutates and returns lib; the newest db row wins per (artist, track)."""
+    import sqlite3
+    from . import db as db_mod
+    yt_map = {}
+    try:
+        conn = sqlite3.connect(db_mod.DB_PATH)
+        cur = conn.cursor()
+        cur.execute("SELECT artist, track, youtube_id FROM tracks "
+                    "WHERE youtube_id IS NOT NULL AND youtube_id != '' "
+                    "ORDER BY downloaded_at DESC")
+        for artist, track, ytid in cur.fetchall():
+            key = (str(artist or "").lower().strip(),
+                   str(track or "").lower().strip())
+            yt_map.setdefault(key, str(ytid))
+        conn.close()
+    except Exception:
+        pass
+    with _LIB_LOCK:
+        for art in lib.get("artists", []):
+            art_key = str(art.get("name") or "").lower().strip()
+            for alb in art.get("albums", []):
+                for trk in alb.get("tracks", []):
+                    tid = str(trk.get("id") or "")
+                    if tid.startswith("zvuk-"):
+                        num = tid[len("zvuk-"):]
+                        if num.isdigit():
+                            trk["source_url"] = "https://zvuk.com/track/" + num
+                            trk["source"] = "zvuk"
+                        continue
+                    ytid = yt_map.get(
+                        (art_key, str(trk.get("name") or "").lower().strip()))
+                    if ytid:
+                        trk["source_url"] = \
+                            "https://www.youtube.com/watch?v=" + ytid
+                        trk["source"] = "youtube"
+    return lib
+
+
 def _live_stoplisted(title, artist_name, blacklist_l):
     """Would the STOP rules refuse this track name TODAY?
 
