@@ -53,12 +53,9 @@ db.init()
 status.status["ffmpeg"] = shutil.which("ffmpeg") is not None
 jobs_mod.start()
 
-# The updater thread: periodic version checks (independent of monitoring)
-# with an automatic restart when a new release lands.
-try:
-    threading.Thread(target=_update_loop, daemon=True).start()
-except Exception as e:
-    log.error("Failed to start the update loop: %s", e)
+# The updater thread is started further down (after _update_loop is
+# defined): a direct reference here raised NameError at startup and the
+# update thread silently never ran (0.5.70).
 
 log.info("MuseNest v%s запущен", cfg_mod.APP_VERSION)
 
@@ -110,6 +107,16 @@ def _update_loop():
         except Exception as e:
             log.error("Update check failed: %s", e)
         time.sleep(interval_min * 60)
+
+
+# The updater thread: periodic version checks (independent of monitoring)
+# with an automatic restart when a new release lands. Started HERE, after
+# the def above — at the top of the file the name didn't exist yet, and
+# the startup raised NameError, so auto-update never ticked (0.5.70).
+try:
+    threading.Thread(target=_update_loop, daemon=True).start()
+except Exception as e:
+    log.error("Failed to start the update loop: %s", e)
 
 
 def _scan_on_boot():
