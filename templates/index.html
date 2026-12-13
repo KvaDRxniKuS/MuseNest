@@ -7,7 +7,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;800&family=JetBrains+Mono:wght@400;700&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="/static/style.css?v=0.5.66">
+<link rel="stylesheet" href="/static/style.css?v=0.5.67">
 </head>
 <body>
 <div class="container">
@@ -288,6 +288,14 @@
       </div>
       <div class="hint">Вводи имя — появятся совпадения; можно вставить ссылку или ID артиста.</div>
       
+      <!-- ===== Ручная загрузка одного трека по ссылке (0.5.67) ===== -->
+      <div id="manualDownloadBox" style="display:flex;gap:0.4rem;margin-top:0.5rem;flex-wrap:wrap;">
+        <input id="manualDownloadUrl" type="text" autocomplete="off" placeholder="🔗 Ссылка YouTube/Zvuk — скачать трек вручную" style="flex:1;min-width:150px;font-size:0.78rem;padding:0.3rem 0.5rem;" onkeydown="if(event.key==='Enter')manualDownload()">
+        <input id="manualDownloadName" type="text" autocomplete="off" placeholder="Название (необязательно)" style="width:130px;font-size:0.78rem;padding:0.3rem 0.5rem;">
+        <input id="manualDownloadArtist" type="text" autocomplete="off" placeholder="Артист (необязательно)" style="width:120px;font-size:0.78rem;padding:0.3rem 0.5rem;">
+        <button id="manualDownloadBtn" class="btn btn-small btn-secondary" onclick="manualDownload()" title="Скачать трек по ссылке (YouTube/Zvuk)">⬇️</button>
+      </div>
+
       <div style="display:flex; gap:0.4rem; margin-top: 0.4rem; margin-bottom: 0.1rem; flex-wrap: wrap;">
         <button id="libCheckBtn" class="btn btn-secondary btn-small" style="flex:1; min-width: 90px;" onclick="checkLibraryFiles()" title="Сверить наличие файлов на диске">🔍 Сверить файлы</button>
         <button id="libUpdateBtn" class="btn btn-secondary btn-small" style="flex:1; min-width: 90px;" onclick="updateLibraryMetadata()" title="Загрузить структуру альбомов и треков из сети">🔄 Обновить из сети</button>
@@ -334,7 +342,7 @@
 </div>
 
 <script>window.MUSENEST_BOOT_VERSION = "{{ app_version or '' }}";</script>
-<script src="/static/app.js?v=0.5.66"></script>
+<script src="/static/app.js?v=0.5.67"></script>
 </body>
 </html>
 

@@ -131,6 +131,40 @@ _YT_URL_RE = re.compile(
     r"(?:youtube\.com|youtu\.be)/", re.IGNORECASE)
 
 
+_MANUAL_URL_RE = re.compile(
+    r"^https?://(?:www\.|m\.)?"
+    r"(?:youtube\.com/(?:watch\?(?:.*&)?v=|shorts/|live/|embed/)"
+    r"|youtu\.be/)([0-9A-Za-z_-]{6,})",
+    re.IGNORECASE)
+
+
+def normalize_manual_track_url(value):
+    """Manual download (0.5.67): the exact thing to grab from a pasted link.
+
+    Returns ``(kind, id)`` — ``("youtube", "dQw4w9WgXcQ")`` from watch/
+    shorts/live/youtu.be links (query garbage like ``&t=30s`` dropped) —
+    or ``("zvuk", "123456")`` from ``zvuk.com/track/123456`` (and the
+    bare numeric id). ``None`` for anything else — the caller refuses,
+    it never guesses."""
+    s = str(value or "").strip()
+    if not s:
+        return None
+    m = re.fullmatch(r"zvuk-(\d+)", s)
+    if m:
+        return ("zvuk", m.group(1))
+    m = re.fullmatch(r"(\d{3,})", s)
+    if m:
+        return ("zvuk", m.group(1))
+    m = _MANUAL_URL_RE.match(s.split("#", 1)[0])
+    if m:
+        return ("youtube", m.group(1))
+    m = re.match(r"^https?://(?:[a-z0-9-]+\.)*zvuk\.com/track/(\d+)",
+                 s.split("?", 1)[0], re.IGNORECASE)
+    if m:
+        return ("zvuk", m.group(1))
+    return None
+
+
 def normalize_channel_input(value):
     """Canonical channel URL from anything a user may paste, or None.
 

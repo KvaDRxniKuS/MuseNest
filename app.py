@@ -16,6 +16,7 @@ from core import source as src_mod
 from core import status, db, monitor, library as lib_mod
 from core import jobs as jobs_mod
 from core import updater as updater_mod
+from core import youtube as yt_mod
 from core import winproc as _winproc
 from flask import Flask, render_template, request, jsonify
 
@@ -760,6 +761,34 @@ def youtube_check():
     except Exception as e:
         log.exception("YouTube check failed")
         return jsonify({"ok": False, "result": {"ok": False, "message": str(e)}}), 500
+
+
+@app.route("/api/manual_download", methods=["POST"])
+def manual_download():
+    """Ручная загрузка одного трека по ссылке (0.5.67): «как просто
+    скачивалка». YouTube watch/shorts/live/youtu.be или Zvuk track-страница
+    (+ голый zvuk-идентификатор). Работает по тем же трубам, что и
+    библиотечные загрузки (pacing, прокси, теги с обложкой для Zvuk),
+    в фоновом job'е с прогресс-логом. Нераспознанная ссылка не качается
+    — она НЕ угадывается."""
+    data = request.get_json(force=True, silent=True) or {}
+    raw_url = str(data.get("url") or "").strip()
+    artist_name = str(data.get("artist") or "").strip()
+    track_name = str(data.get("name") or "").strip()
+    parsed = yt_mod.normalize_manual_track_url(raw_url)
+    if not parsed:
+        return jsonify({"ok": False, "message":
+                        "Не распознал ссылку — ожидается YouTube "
+                        "(watch/shorts/youtu.be) или Zvuk (zvuk.com/track/N)"}), 400
+    kind, track_id = parsed
+
+    def _runner():
+        return [monitor.manual_download(kind, track_id, artist_name,
+                                        track_name, cfg_mod.load_config())]
+
+    job_id = jobs_mod.submit("download", track_name or raw_url, _runner)
+    return jsonify({"ok": True, "background": True, "job_id": job_id,
+                    "kind": kind, "track_id": track_id})
 
 
 @app.route("/api/force_download", methods=["POST"])

@@ -16,6 +16,7 @@ from . import downloader as dl_mod
 from . import tags as tags_mod
 from . import covers as covers_mod
 from . import qualifiers
+from . import config as _cfg_base
 
 # Set global socket timeout so yt-dlp requests don't hang forever
 socket.setdefaulttimeout(35)
@@ -483,6 +484,58 @@ def _force_one(tm, cfg, worker_id):
     else:
         set_thread_state(worker_id, "idle", f"❌ Форс: {track_name} — {res.get('message', '')[:80]}")
     return res
+
+
+def manual_download(kind, track_id, artist_name, track_name, cfg):
+    """Manual one-off download (0.5.67): a pasted YouTube or Zvuk link, run
+    through the SAME pipelines as library downloads — pacing, proxy, tags
+    with covers, tracks.db row, verifier-friendly layout.
+
+    Returns ``{"ok": bool, "path"|"message": ..., "source": kind}``.
+    The file lands in save_folder (optionally under the artist subfolder)
+    with proper ID3 tags, so the library import/repair picks it up
+    naturally."""
+    track_name = str(track_name or "").strip() or "Ручная загрузка"
+    artist_name = str(artist_name or "").strip()
+    dur = 0
+    save_folder = cfg.get("save_folder", "downloads")
+    if not os.path.isabs(save_folder):
+        save_folder = os.path.join(_cfg_base.BASE_DIR, save_folder)
+    folder = save_folder
+    if artist_name:
+        folder = os.path.join(folder, _sanitize(artist_name))
+    os.makedirs(folder, exist_ok=True)
+    out_no_ext = os.path.join(folder, _sanitize(track_name))
+    os.makedirs(os.path.dirname(out_no_ext), exist_ok=True)
+
+    try:
+        if kind == "zvuk":
+            final = _zvuk_download(track_id, out_no_ext, None,
+                                   artist_name or track_name, track_name,
+                                   dur, cfg)
+        else:
+            yt_mod.download_audio(
+                "https://www.youtube.com/watch?v=" + track_id, out_no_ext,
+                quality=str(cfg.get("audio_quality", "320")), cfg=cfg)
+            final = out_no_ext + ".mp3"
+            if not os.path.exists(final):
+                raise RuntimeError("yt-dlp не создал файл (проверьте "
+                                   "ffmpeg/cookies/сеть)")
+            tags_mod.tag_mp3(final, artist_name or track_name, track_name,
+                             None, cover_url=None)
+            db_mod.add_track(artist_name or track_name, track_name,
+                             "manual-yt-" + track_id, track_id, final, dur)
+            status.inc("downloaded")
+        status.log.info("Ручная загрузка (%s): %s — %s -> %s",
+                        kind, artist_name or "—", track_name, final)
+        return {"ok": True, "path": final, "source": kind}
+    except Exception as e:
+        if status.status.get("stop_requested"):
+            return {"ok": False, "message": "Остановлено пользователем",
+                    "source": kind}
+        status.log.warning("Ручная загрузка не удалась (%s): %s — %s",
+                           kind, artist_name or "—", track_name, e)
+        return {"ok": False, "message": str(e), "source": kind}
 
 
 def force_download_tracks(tasks, cfg, worker_id=1):

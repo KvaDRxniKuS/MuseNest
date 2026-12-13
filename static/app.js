@@ -749,6 +749,57 @@ async function checkDownloader() {
 
 /* ------------------------- Force download (track / album / artist) ------------------------ */
 
+async function manualDownload() {
+  // Ручная загрузка одного трека (0.5.67): вставить ссылку, опционально
+  // «артист — название», job покажет результат в статусе и в логе.
+  const urlEl = document.getElementById("manualDownloadUrl");
+  const nameEl = document.getElementById("manualDownloadName");
+  const artEl = document.getElementById("manualDownloadArtist");
+  const btn = document.getElementById("manualDownloadBtn");
+  const url = urlEl ? urlEl.value.trim() : "";
+  if (!url) {
+    showLibStatus(currentLang.startsWith("RU")
+      ? "⚠️ Вставьте ссылку YouTube или Zvuk"
+      : "⚠️ Paste a YouTube or Zvuk link");
+    setTimeout(hideLibStatus, 4000);
+    return;
+  }
+  if (btn) { btn.disabled = true; btn.dataset.origText = btn.textContent; }
+  try {
+    const res = await fetch("/api/manual_download", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        url: url,
+        name: nameEl ? nameEl.value.trim() : "",
+        artist: artEl ? artEl.value.trim() : "",
+      }),
+    });
+    const data = await res.json();
+    if (!data.ok) {
+      showLibStatus((currentLang.startsWith("RU")
+        ? "⚠️ " : "⚠️ ") + (data.message || "error"));
+      setTimeout(hideLibStatus, 6000);
+      return;
+    }
+    trackBgJob(data.job_id, "download",
+      nameEl ? (nameEl.value.trim() || url) : url);
+    showLibStatus(currentLang.startsWith("RU")
+      ? `⏳ Ручная загрузка (${data.kind === "zvuk" ? "Zvuk" : "YouTube"})...`
+      : `⏳ Manual download (${data.kind === "zvuk" ? "Zvuk" : "YouTube"})...`);
+    urlEl.value = "";
+    if (nameEl) nameEl.value = "";
+  } catch (e) {
+    showLibStatus("⚠️ " + e);
+    setTimeout(hideLibStatus, 6000);
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = btn.dataset.origText || "⬇️";
+    }
+  }
+}
+
 async function forceDownload(payload) {
   try {
     const res = await fetch("/api/force_download", {
