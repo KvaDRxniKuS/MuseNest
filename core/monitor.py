@@ -563,13 +563,17 @@ def manual_download(kind, track_id, artist_name, track_name, cfg):
         return {"ok": False, "message": str(e), "source": kind}
 
 
-def force_download_tracks(tasks, cfg, worker_id=1):
+def force_download_tracks(tasks, cfg, worker_id=100):
     """Force-download a list of track tasks (built by library.collect_download_tasks).
 
     Runs in a background job and returns the per-track results *in task order*
     so the caller can surface the real downloader error to the user. Tasks run
     concurrently on ``download_threads`` pool workers (the same threads the
     scan uses), each labeled with its own worker id in the UI.
+
+    Default ``worker_id`` is 100 (0.5.70): a force job may now run DURING a
+    scan, and ids 1..N belong to the scan's own workers — force labels go to
+    100+ so they never clobber the scan's thread states.
     """
     tasks = list(tasks or [])
     results = [None] * len(tasks)
@@ -636,8 +640,11 @@ def _run_force_task(tm, cfg, worker_id, result=None):
     """
     spot_artist = tm.get("artist") or ""
     track_name = tm.get("track_name") or ""
-    status.status["current_artist"] = spot_artist
-    status.status["current_stage"] = f"Форс-загрузка: {spot_artist} — {track_name}"
+    # During a scan the scan's own stage text wins — force labels live in
+    # the thread states (ids 100+), don't clobber the global stage line.
+    if not status.status.get("running"):
+        status.status["current_artist"] = spot_artist
+        status.status["current_stage"] = f"Форс-загрузка: {spot_artist} — {track_name}"
     if worker_id is not None:
         res = _force_one(tm, cfg, worker_id)
     else:

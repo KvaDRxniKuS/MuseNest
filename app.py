@@ -815,15 +815,18 @@ def manual_download():
 def force_download():
     """Force-download a single track / whole album / whole artist, ignoring
     the skipped/no-match flags. Runs in a background job and reports the real
-    per-track result (so the yt-dlp exit-code-1 error is surfaced to the user)."""
+    per-track result (so the yt-dlp exit-code-1 error is surfaced to the user).
+
+    Allowed DURING a running scan (0.5.70): downloads from both paths share
+    the pacing router and every tree/DB write is under _LIB_LOCK, so a
+    force job cannot corrupt anything — the old «Scan already running» 409
+    just blocked the button for the whole (minutes-long) auto-scan window."""
     data = request.get_json(force=True, silent=True) or {}
     artist_id = data.get("artist_id") or data.get("artist") or None
     album_id = data.get("album_id") or None
     track_id = data.get("track_id") or None
     if not artist_id and not album_id and not track_id:
         return jsonify({"ok": False, "message": "No target provided"}), 400
-    if status.status["running"]:
-        return jsonify({"ok": False, "message": "Scan already running"}), 409
 
     c = cfg_mod.load_config()
     tasks = lib_mod.collect_download_tasks(artist_id=artist_id, album_id=album_id, track_id=track_id)
