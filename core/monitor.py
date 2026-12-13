@@ -120,7 +120,13 @@ def _artist_channels(spot_artist, cfg):
     Empty when the artist has none: the global YouTube search is then used
     as before. The metadata page stays the source of truth for the catalog;
     channels only constrain where the audio is looked for.
-    """
+
+    Every entry is NORMALIZED at read time (0.5.68): a canonical channel
+    link is kept, a VIDEO link (watch/shorts/youtu.be — saved by hand or by
+    an older UI) is resolved to its channel once (cached), anything else is
+    dropped with a warning — a raw watch URL used to make the whole zone
+    empty («normalize_channel_input» rejected it → nothing was ever found
+    «с какого-то перепугу»)."""
     want = str(spot_artist or "").strip().casefold()
     for a in cfg.get("artists", []):
         if isinstance(a, dict) and str(a.get("name") or "").strip().casefold() == want:
@@ -130,8 +136,27 @@ def _artist_channels(spot_artist, cfg):
             out = []
             for ch in raw:
                 ch = str(ch or "").strip()
-                if ch:
-                    out.append(ch)
+                if not ch:
+                    continue
+                canon = yt_mod.normalize_channel_input(ch)
+                if canon:
+                    if canon not in out:
+                        out.append(canon)
+                    continue
+                parsed = yt_mod.normalize_manual_track_url(ch)
+                if parsed and parsed[0] == "youtube":
+                    channel = yt_mod.fetch_video_channel(parsed[1], cfg)
+                    if channel and channel not in out:
+                        out.append(channel)
+                    elif not channel:
+                        status.log.warning(
+                            "Каналы %s: видео-ссылка %r не разрешена в "
+                            "канал (сеть/извлечение) — пропущена",
+                            spot_artist, ch)
+                    continue
+                status.log.warning(
+                    "Каналы %s: значение %r не похоже на канал YouTube — "
+                    "пропущено", spot_artist, ch)
             return out
     return []
 

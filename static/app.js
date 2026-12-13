@@ -1625,7 +1625,7 @@ function _channel_pop_html(artName, channels) {
         <input id="chanIn_${esc(san)}" class="pop-input" type="text"
                placeholder="${isRu ? 'UC…, /channel/… или @handle' : 'UC…, /channel/… or @handle'}"
                onkeydown="if(event.key==='Enter'){ onChannelAdd('${esc(artName)}', this.value); }">
-        <span class="pop-add" onclick="onChannelAdd('${esc(artName)}', document.getElementById('chanIn_${esc(san)}').value)" title="${isRu ? 'Добавить канал' : 'Add channel'}">${ico('plus')}</span>
+        <span class="pop-add" id="channelAddBtn" onclick="onChannelAdd('${esc(artName)}', document.getElementById('chanIn_${esc(san)}').value)" title="${isRu ? 'Добавить канал' : 'Add channel'}">${ico('plus')}</span>
       </span>
       <span class="pop-hint">${isRu ? 'Аудио будет искаться только в этих каналах' : 'Audio will be searched only inside these channels'}</span>
     </span>`;
@@ -1678,24 +1678,55 @@ async function onChannelAdd(artName, rawValue) {
   const isRu = currentLang.startsWith("RU");
   const value = String(rawValue || "");
   const parts = value.split(/[\r\n]+/).map(s => s.trim()).filter(Boolean);
-  const bad = parts.filter(p => !_looks_like_channel(p));
-  if (bad.length) {
-    showLibStatus(isRu
-      ? `⚠️ Не похоже на канал YouTube: ${bad.join(", ")}`
-      : `⚠️ Not a YouTube channel: ${bad.join(", ")}`);
-    return;
+  if (!parts.length) return;
+  const btn = document.getElementById("channelAddBtn");
+  if (btn) { btn.disabled = true; btn.dataset.origText = btn.textContent; }
+  try {
+    // Video links (watch/shorts/youtu.be) are resolved to their CHANNEL
+    // before saving — a raw watch URL used to sneak into the search zone
+    // and silently emptied it («с какого-то перепугу» — 0.5.68).
+    const resolved = [];
+    for (const part of parts) {
+      try {
+        const res = await fetch("/api/youtube/channel_from_video", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ url: part }),
+        });
+        const data = await res.json().catch(() => null);
+        if (data && data.ok && data.channel) {
+          if (!resolved.includes(data.channel)) resolved.push(data.channel);
+          continue;
+        }
+        showLibStatus((currentLang.startsWith("RU")
+          ? "⚠️ " : "⚠️ ") + ((data && data.message)
+            || "не распознано") + ": " + part);
+        setTimeout(hideLibStatus, 6000);
+        return;
+      } catch (e) {
+        showLibStatus((currentLang.startsWith("RU")
+          ? "⚠️ Сеть недоступна, канал не сохранён: " : "⚠️ Network error, channel not saved: ") + part);
+        setTimeout(hideLibStatus, 6000);
+        return;
+      }
+    }
+    const idx = allArtists.findIndex(a => {
+      const name = (typeof a === "object" ? a.name : a) || "";
+      return name.toLowerCase() === artName.toLowerCase();
+    });
+    if (idx === -1) return;
+    const entry = allArtists[idx];
+    const current = (entry && typeof entry === "object" && Array.isArray(entry.youtube_channels))
+      ? entry.youtube_channels.slice() : [];
+    const merged = current.concat(resolved.filter(p => !current.includes(p)));
+    if (!merged.length) return;
+    await _set_artist_channels(artName, merged, isRu);
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = btn.dataset.origText || "+";
+    }
   }
-  const idx = allArtists.findIndex(a => {
-    const name = (typeof a === "object" ? a.name : a) || "";
-    return name.toLowerCase() === artName.toLowerCase();
-  });
-  if (idx === -1) return;
-  const entry = allArtists[idx];
-  const current = (entry && typeof entry === "object" && Array.isArray(entry.youtube_channels))
-    ? entry.youtube_channels.slice() : [];
-  const merged = current.concat(parts.filter(p => !current.includes(p)));
-  if (!merged.length) return;
-  await _set_artist_channels(artName, merged, isRu);
 }
 
 async function onChannelRemove(artName, ch, event) {
