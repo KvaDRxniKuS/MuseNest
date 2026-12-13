@@ -63,17 +63,27 @@ def _downloader_for(track_id, cfg, artist_name):
     return dl_mod.resolve_downloader(cfg=cfg, artist=entry)
 
 
-def _build_folder(cfg, artist_name, album_name):
+def artist_folder_path(cfg, artist_name):
+    """Pure path of an artist's folder (0.5.73 «Открыть папку артиста»):
+    the same rules the downloader builds folders by (save_folder + the
+    artist's genre_path categories + sanitized name), but NO makedirs and
+    no album level — the caller decides what to do with the path."""
     genre_path = ""
     entry = _artist_entry_by_name(cfg, artist_name)
     if entry:
         genre_path = entry.get("genre_path", "")
+    base = cfg.get("save_folder", "downloads")
     if genre_path:
-        path_parts = ([cfg.get("save_folder", "downloads")] + [p.strip() for p in genre_path.split("/") if p.strip()]
-                      + [_sanitize(artist_name), _sanitize(album_name)])
-        folder = os.path.join(*path_parts)
+        parts = ([base] + [p.strip() for p in genre_path.split("/") if p.strip()]
+                 + [_sanitize(artist_name)])
     else:
-        folder = os.path.join(cfg.get("save_folder", "downloads"), _sanitize(artist_name), _sanitize(album_name))
+        parts = [base, _sanitize(artist_name)]
+    return os.path.normpath(os.path.join(*parts))
+
+
+def _build_folder(cfg, artist_name, album_name):
+    folder = os.path.join(artist_folder_path(cfg, artist_name),
+                          _sanitize(album_name))
     os.makedirs(folder, exist_ok=True)
     return folder
 

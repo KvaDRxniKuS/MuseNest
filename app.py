@@ -6,7 +6,9 @@ import logging
 import time
 import json
 import uuid
+import re
 import shutil
+import subprocess
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
@@ -49,9 +51,80 @@ log.addHandler(_fh)
 # Silence Werkzeug HTTP request logs in console
 logging.getLogger("werkzeug").setLevel(logging.ERROR)
 
+_RE_SCAN_FINISHED = re.compile(r"Scan finished\. Downloaded: (\d+), Failed: (\d+)")
+_RE_SCAN_STOPPED = re.compile(r"⏹ Запрошена принудительная остановка")
+_RE_LOG_TS = re.compile(r"^(\d{4}-\d{2}-\d{2}) (\d{2}:\d{2}:\d{2})")
+
+
+def _restore_last_state(log_path=None, cfg=None):
+    """0.5.71 (restored): after an app restart the status line and the
+    worker badges went BLANK until the next scan — the auto-update restart
+    (a release landing mid-day) left the UI looking dead for hours.
+
+    Restores the LAST known pre-restart state:
+      * worker badges (threads_info) — the slot count from the config's
+        download_threads, marked «✅ Готово» (what a finished scan leaves);
+      * downloaded/failed counters + last_scan — from the last
+        «Scan finished. Downloaded: N, Failed: M» line in tracker.log;
+      * the stage line — «✅ Завершено (до рестарта)» / «⏹ Остановлено
+        (до рестарта)», so it's obvious this is history, not a live scan.
+    Pure log/config restore: nothing here claims a scan is running, and a
+    running scan (post-update boot scan) is never touched.
+    """
+    if status.status["running"]:
+        return
+    try:
+        if cfg is None:
+            cfg = cfg_mod.load_config()
+        workers = max(1, int(cfg.get("download_threads", 4) or 4))
+    except Exception:
+        workers = 4
+    for w in range(1, workers + 1):
+        status.status["threads_info"][str(w)] = {
+            "state": "idle", "task": "✅ Готово", "progress": None}
+
+    path = log_path or os.path.join(BASE_DIR, "tracker.log")
+    finished = None        # (downloaded, failed, iso_ts)
+    stopped_after = False
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            for line in f:
+                m = _RE_SCAN_FINISHED.search(line)
+                if m:
+                    ts = _RE_LOG_TS.match(line)
+                    finished = (int(m.group(1)), int(m.group(2)),
+                                "%sT%s" % (ts.group(1), ts.group(2)) if ts
+                                else None)
+                    stopped_after = False
+                    continue
+                if _RE_SCAN_STOPPED.search(line):
+                    stopped_after = True
+    except OSError:
+        return
+    if finished is None:
+        return
+    status.status["downloaded"] = finished[0]
+    status.status["failed"] = finished[1]
+    if finished[2]:
+        status.status["last_scan"] = finished[2]
+    status.status["current_stage"] = (
+        "⏹ Остановлено (до рестарта)" if stopped_after
+        else "✅ Завершено (до рестарта)")
+    status.log.info("Восстановлено состояние до рестарта: скачано %d, "
+                    "ошибок %d (последний скан %s)",
+                    finished[0], finished[1], finished[2] or "—")
+
+
 db.init()
 status.status["ffmpeg"] = shutil.which("ffmpeg") is not None
 jobs_mod.start()
+
+# 0.5.71: bring the status line + worker badges back after a restart —
+# they used to go blank until the next scan.
+try:
+    _restore_last_state()
+except Exception:
+    log.exception("Post-restart state restore failed")
 
 # The updater thread is started further down (after _update_loop is
 # defined): a direct reference here raised NameError at startup and the
@@ -294,12 +367,28 @@ def youtube_channel_from_video():
     return jsonify({"ok": True, "channel": channel})
 
 
+def _spawn_scan_thread(c):
+    """Start the scan in a daemon thread — shared by /api/scan and the
+    post-«Сверить файлы» resume (0.5.72)."""
+    threading.Thread(target=monitor.run_scan, args=(c,), daemon=True).start()
+
+
+def _wait_scan_stopped(timeout_s=180.0):
+    """Wait until the running scan actually stops (its workers finish the
+    in-flight downloads). «Сверить файлы» moves/deletes files — that file
+    surgery must not race a live download. Bounded: a stuck «running» flag
+    must not stall the check forever."""
+    deadline = time.time() + timeout_s
+    while status.status["running"] and time.time() < deadline:
+        time.sleep(0.2)
+
+
 @app.route("/api/scan", methods=["POST"])
 def scan():
     c = cfg_mod.load_config()
     if status.status["running"]:
         return jsonify({"ok": False, "message": "Scan already running"}), 409
-    threading.Thread(target=monitor.run_scan, args=(c,), daemon=True).start()
+    _spawn_scan_thread(c)
     return jsonify({"ok": True})
 
 
@@ -610,10 +699,15 @@ def _background_metadata_update(only_name=None):
     return _run
 
 
-def _background_files_check():
+def _background_files_check(resume_scan=False):
     """Zero-arg callable that re-checks files on disk and auto-sorts folders.
     Returns the repair+verification REPORT (0.5.69) — job.result carries it,
-    the UI shows it when «Сверить файлы» finishes."""
+    the UI shows it when «Сверить файлы» finishes.
+
+    ``resume_scan`` (0.5.72): the endpoint stops a running scan before the
+    check; when the scan WAS running, it is restarted here, after the file
+    surgery is done.
+    """
     def _run():
         c = cfg_mod.load_config()
         # First: bring every artist's physical folder in line with the config
@@ -638,15 +732,21 @@ def _background_files_check():
                 "(%s), помечено ранее %d, проверено %d; дубли треков %d, "
                 "файлов %d, строк БД %d, стоп-лист удалено %d",
                 stats.get("metadata_deleted", 0),
+                # a zero-replacement check (the common case) used to crash
+                # the report with «not enough arguments for format string»
                 ", ".join("%s: %d" % (k, v) for k, v in
-                          sorted((stats.get("verified_by_code") or {}).items())
-                          or ["—"]),
+                          sorted((stats.get("verified_by_code") or {}).items()))
+                or "—",
                 stats.get("already_stamped", 0),
                 stats.get("verified_ok", 0),
                 stats.get("tracks_deduped", 0),
                 stats.get("files_deduped", 0),
                 stats.get("db_updated", 0),
                 stats.get("blacklist_deleted", 0))
+        if resume_scan and not status.status["running"]:
+            # 0.5.72: the scan that was stopped for the check comes back.
+            status.log.info("🔁 Возобновляю скан после «Сверить файлы»")
+            _spawn_scan_thread(cfg_mod.load_config())
         return stats
     return _run
 
@@ -665,10 +765,103 @@ def update_library():
 
 @app.route("/api/library/check", methods=["POST"])
 def check_library():
-    if status.status["running"]:
-        return jsonify({"ok": False, "message": "Scan already running"}), 409
-    job_id = jobs_mod.submit("files", "", _background_files_check())
+    # 0.5.72: no more 409 «Scan already running». «Сверить файлы» moves and
+    # deletes files, so a running scan is STOPPED first (its workers finish
+    # the in-flight downloads) — and when a scan WAS running before the
+    # check, it restarts automatically once the check is done.
+    was_running = bool(status.status["running"])
+    if was_running:
+        status.status["stop_requested"] = True
+        status.log.info(
+            "⏹ Скан приостановлен для «Сверить файлы» — "
+            "возобновится после сверки")
+        _wait_scan_stopped()
+    job_id = jobs_mod.submit(
+        "files", "", _background_files_check(resume_scan=was_running))
     return jsonify({"ok": True, "background": True, "job_id": job_id})
+
+
+# ---------------------------------------------------------------------------
+# «Открыть папку артиста / файл» в проводнике (0.5.73)
+# ---------------------------------------------------------------------------
+
+_IS_WINDOWS = os.name == "nt"
+
+
+def _inside_save(path, cfg):
+    """The client never names a path (only ids/names), but the resolved
+    path still must be inside the library root before any OS open."""
+    base = os.path.realpath(cfg.get("save_folder") or "")
+    if not base:
+        return False
+    real = os.path.realpath(path)
+    return real == base or real.lower().startswith(base.lower() + os.sep)
+
+
+def _os_open_folder(path):
+    """Open a FOLDER in the OS file manager (Explorer on Windows)."""
+    if _IS_WINDOWS:
+        startfile = getattr(os, "startfile", None)
+        if startfile:
+            startfile(path)
+            return
+    subprocess.Popen(["xdg-open", path],
+                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def _os_reveal_file(path):
+    """Reveal a FILE in the file manager: on Windows — Explorer with the
+    file SELECTED (/select); elsewhere — open the containing folder."""
+    if _IS_WINDOWS:
+        # explorer returns exit code 1 even on success — never checked.
+        subprocess.Popen(
+            ["explorer", "/select,", os.path.normpath(path)],
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        return
+    subprocess.Popen(["xdg-open", os.path.dirname(path) or path],
+                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+@app.route("/api/open_folder", methods=["POST"])
+def open_artist_folder():
+    """«Открыть папку артиста» (0.5.73): resolve the artist's physical
+    folder from the CONFIG rules (the same ones the downloader builds by —
+    save_folder + genre categories + sanitized name) and open it in the
+    file manager. The client sends the artist NAME only, never a path."""
+    data = request.get_json(force=True, silent=True) or {}
+    artist = (data.get("artist") or "").strip()
+    if not artist:
+        return jsonify({"ok": False, "message": "No artist provided"}), 400
+    c = cfg_mod.load_config()
+    folder = monitor.artist_folder_path(c, artist)
+    if not os.path.isdir(folder):
+        return jsonify({"ok": False,
+                        "message": "Папка артиста не найдена: %s" % folder}), 404
+    if not _inside_save(folder, c):
+        return jsonify({"ok": False, "message": "Путь вне библиотеки"}), 400
+    _os_open_folder(folder)
+    return jsonify({"ok": True, "path": folder})
+
+
+@app.route("/api/open_track", methods=["POST"])
+def open_track_file():
+    """«Открыть файл трека» (0.5.73): find the track's actual file by its
+    id in the DB (newest row, the same one is_downloaded trusts) and reveal
+    it in the file manager. The client sends the track id, never a path."""
+    data = request.get_json(force=True, silent=True) or {}
+    track_id = str(data.get("track_id") or "")
+    if not track_id:
+        return jsonify({"ok": False, "message": "No track provided"}), 400
+    row = db.get_row_by_spotify_id(track_id) or {}
+    path = row.get("filepath") or ""
+    if not path or not os.path.isfile(path):
+        return jsonify({"ok": False,
+                        "message": "Файл трека не найден на диске"}), 404
+    c = cfg_mod.load_config()
+    if not _inside_save(path, c):
+        return jsonify({"ok": False, "message": "Путь вне библиотеки"}), 400
+    _os_reveal_file(path)
+    return jsonify({"ok": True, "path": path})
 
 
 # ---------------------------------------------------------------------------

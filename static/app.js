@@ -800,6 +800,38 @@ async function manualDownload() {
   }
 }
 
+async function openArtistFolder(artName) {
+  try {
+    const res = await fetch("/api/open_folder", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ artist: artName }),
+    });
+    const data = await res.json();
+    if (!data.ok && data.message) {
+      alert("Error: " + data.message);
+    }
+  } catch (err) {
+    alert("Error: " + err);
+  }
+}
+
+async function openTrackFolder(trkId) {
+  try {
+    const res = await fetch("/api/open_track", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ track_id: trkId }),
+    });
+    const data = await res.json();
+    if (!data.ok && data.message) {
+      alert("Error: " + data.message);
+    }
+  } catch (err) {
+    alert("Error: " + err);
+  }
+}
+
 async function forceDownload(payload) {
   try {
     const res = await fetch("/api/force_download", {
@@ -1399,6 +1431,9 @@ function renderLibraryTree(filter = "") {
               <!-- Force download whole artist -->
               <span class="chip force-chip" onclick="forceDownloadArtist('${esc(artName)}')" title="${esc(currentLang.startsWith("RU") ? "Форс-загрузка всех треков артиста" : "Force-download all artist tracks")}">${ico('bolt')}</span>
 
+              <!-- Open artist folder in the file manager (0.5.73) -->
+              <span class="chip folder-chip" onclick="openArtistFolder('${esc(artName)}')" title="${esc(currentLang.startsWith("RU") ? "Открыть папку артиста в проводнике" : "Open artist folder in Explorer")}">${ico('folder')}</span>
+
               <!-- Ignore button -->
               <span class="chip ignore-chip${isArtIgnored ? ' active' : ''}" onclick="toggleIgnore('${esc(artId)}', null, null, event)" title="${esc(loadedTranslations.ignore_label || "Ignore")}">${ico('ban')} <span>${loadedTranslations.ignore_label || "Ignore"}</span></span>
             </div>
@@ -1477,6 +1512,7 @@ function renderLibraryTree(filter = "") {
                 <!-- Right: Force track + Ignore -->
                 <div style="display: flex; align-items: center; gap: 8px; flex-shrink: 0;" onclick="event.stopPropagation()">
                   ${_trackSourcePillHtml(trk)}
+                  ${isDownloaded ? `<span class="folder-pill" onclick="openTrackFolder('${esc(trkId)}')" title="${esc(currentLang.startsWith("RU") ? "Открыть файл в проводнике" : "Reveal file in Explorer")}" style="cursor: pointer; padding: 1px 5px; border-radius: 8px; font-size: 0.6rem; font-weight: 500; display: inline-flex; align-items: center; gap: 2px; transition: all 0.15s ease; background: rgba(16,185,129,0.08); border: 1px solid rgba(16,185,129,0.25); color:var(--text-muted);" onmouseover="this.style.borderColor='#10b981'; this.style.color='#10b981'" onmouseout="this.style.borderColor='rgba(16,185,129,0.25)'; this.style.color='var(--text-muted)'">${ico('folder')}</span>` : ""}
                   <span class="force-pill" onclick="forceDownloadTrack('${esc(artId)}', '${esc(albId)}', '${esc(trkId)}', '${esc(artName)}')" title="${esc(currentLang.startsWith("RU") ? "Форс-загрузка трека" : "Force-download track")}" style="cursor: pointer; padding: 1px 5px; border-radius: 8px; font-size: 0.6rem; font-weight: 500; display: inline-flex; align-items: center; gap: 2px; transition: all 0.15s ease; background: rgba(56,189,248,0.08); border: 1px solid rgba(56,189,248,0.25); color:var(--text-muted);" onmouseover="this.style.borderColor='#38bdf8'; this.style.color='#38bdf8'" onmouseout="this.style.borderColor='rgba(56,189,248,0.25)'; this.style.color='var(--text-muted)'">
                     ${ico('bolt')}
                   </span>
