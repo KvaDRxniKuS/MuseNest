@@ -489,6 +489,32 @@ class VerificationStage(unittest.TestCase):
         self.assertTrue(any("перепроверка не требуется" in m
                             for m in messages), messages)
 
+    def test_repair_stats_carry_all_report_fields(self):
+        # «где отчет по замене файлов после верификатора?» — stats должен
+        # содержать всё, что показывается в отчёте job'а и сводке лога
+        f = self._seed(track="Song")
+        with mock.patch.object(lib_mod, "_audio_duration_seconds",
+                               return_value=3600.0):
+            res = lib_mod.repair_library_files(self._cfg)
+
+        for field in ("metadata_deleted", "verified_by_code",
+                      "already_stamped", "verified_ok", "verified_bad",
+                      "tracks_deduped", "files_deduped", "db_updated",
+                      "blacklist_deleted"):
+            self.assertIn(field, res, field)
+        self.assertEqual(res["metadata_deleted"], 1)
+        self.assertEqual(res["verified_by_code"], {"duration": 1})
+
+    def test_clean_run_reports_zero_replacements(self):
+        f = self._seed(track="Song")
+        with mock.patch.object(lib_mod, "_audio_duration_seconds",
+                               return_value=211.0):
+            res = lib_mod.repair_library_files(self._cfg)
+
+        self.assertEqual(res["metadata_deleted"], 0)
+        self.assertEqual(res["verified_by_code"], {})
+        self.assertEqual(res["verified_ok"], 1)
+
     def test_version_bump_reverifies_a_stale_stamp(self):
         f = self._seed()
         self.assertTrue(ver_mod.write_stamp(f, version=1))

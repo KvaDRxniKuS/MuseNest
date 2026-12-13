@@ -604,7 +604,9 @@ def _background_metadata_update(only_name=None):
 
 
 def _background_files_check():
-    """Zero-arg callable that re-checks files on disk and auto-sorts folders."""
+    """Zero-arg callable that re-checks files on disk and auto-sorts folders.
+    Returns the repair+verification REPORT (0.5.69) — job.result carries it,
+    the UI shows it when «Сверить файлы» finishes."""
     def _run():
         c = cfg_mod.load_config()
         # First: bring every artist's physical folder in line with the config
@@ -615,12 +617,30 @@ def _background_files_check():
             status.log.exception("Artist folder reconciliation failed")
         # Then the full repair pass: same-named track dedup in the tree and
         # same-named file dedup on disk (full album wins, newest fallback),
-        # DB rows re-pointed at the kept files.
+        # DB rows re-pointed at the kept files — plus the VERIFIER with its
+        # replacement report (per-reason counters, 0.5.65/0.5.69).
+        stats = {}
         try:
-            lib_mod.repair_library_files(c)
+            stats = lib_mod.repair_library_files(c) or {}
         except Exception:
             status.log.exception("Library repair failed")
         lib_mod.check_library_files(c)
+        if stats:
+            status.log.info(
+                "Отчёт «Сверить файлы»: замен верификатором %d "
+                "(%s), помечено ранее %d, проверено %d; дубли треков %d, "
+                "файлов %d, строк БД %d, стоп-лист удалено %d",
+                stats.get("metadata_deleted", 0),
+                ", ".join("%s: %d" % (k, v) for k, v in
+                          sorted((stats.get("verified_by_code") or {}).items())
+                          or ["—"]),
+                stats.get("already_stamped", 0),
+                stats.get("verified_ok", 0),
+                stats.get("tracks_deduped", 0),
+                stats.get("files_deduped", 0),
+                stats.get("db_updated", 0),
+                stats.get("blacklist_deleted", 0))
+        return stats
     return _run
 
 

@@ -2373,7 +2373,32 @@ async function loadJobResult(jobId, jobName) {
     const res = await fetch(`/api/jobs/${jobId}`);
     const data = await res.json();
     if (!data.ok || !data.job) return;
-    const results = data.job.result || [];
+    // «Сверить файлы» returns the verifier/repair REPORT (0.5.69) — an
+    // object, not an array: show the replacement summary in the status.
+    const raw = data.job.result;
+    if (raw && !Array.isArray(raw)) {
+      const st = raw;
+      const isRu = currentLang.startsWith("RU");
+      const codes = st.verified_by_code || {};
+      const codesRu = Object.keys(codes).length
+        ? Object.keys(codes).sort().map(c => `${c}: ${codes[c]}`).join(", ")
+        : "—";
+      const msg = isRu
+        ? `✅ Сверка завершена: замен верификатором ${st.metadata_deleted || 0}` +
+          ` (${codesRu}), помечено ранее ${st.already_stamped || 0},` +
+          ` проверено ${st.verified_ok || 0};` +
+          ` дублей треков ${st.tracks_deduped || 0}, файлов ${st.files_deduped || 0},` +
+          ` стоп-лист удалено ${st.blacklist_deleted || 0} — детали в журнале`
+        : `✅ Check done: verifier replacements ${st.metadata_deleted || 0}` +
+          ` (${codesRu}), stamped before ${st.already_stamped || 0},` +
+          ` verified ${st.verified_ok || 0};` +
+          ` track dedups ${st.tracks_deduped || 0}, file dedups ${st.files_deduped || 0},` +
+          ` stop-list removed ${st.blacklist_deleted || 0} — details in the log`;
+      showLibStatus(msg);
+      setTimeout(hideLibStatus, 8000);
+      return;
+    }
+    const results = raw || [];
     const okCount = results.filter(r => r && r.ok).length;
     const errCount = results.length - okCount;
     const errs = results.filter(r => r && !r.ok);
