@@ -232,13 +232,13 @@ def process_track(track, spot_artist, cfg, worker_id=1):
             status.log.info("Поиск по каналу артиста (%d шт.) для %s - %s",
                             len(channels), spot_artist, track_name)
             results = yt_mod.search_in_channels(channels, track_name, spot_artist,
-                                                limit=20, cfg=cfg,
+                                                limit=25, cfg=cfg,
                                                 album_name=track.get("album_name"))
             if not results:
                 status.log.warning("В каналах артиста %s ничего похожего на %r не найдено "
                                    "(глобальный поиск отключён)", spot_artist, track_name)
         else:
-            results = yt_mod.search_youtube(query, limit=15, cfg=cfg)
+            results = yt_mod.search_youtube(query, limit=25, cfg=cfg)
     except Exception as e:
         if _stopped():
             set_thread_state(worker_id, "idle", "Остановлено")
@@ -438,10 +438,10 @@ def _force_one(tm, cfg, worker_id):
                 status.log.info("Форс-поиск по каналу артиста (%d шт.) для %s - %s",
                                 len(channels), spot_artist, track_name)
                 results = yt_mod.search_in_channels(channels, track_name, spot_artist,
-                                                    limit=20, cfg=cfg,
+                                                    limit=25, cfg=cfg,
                                                     album_name=album_name)
             else:
-                results = yt_mod.search_youtube(f"{spot_artist} {track_name}", limit=20, cfg=cfg)
+                results = yt_mod.search_youtube(f"{spot_artist} {track_name}", limit=25, cfg=cfg)
         except Exception as e:
             msg = "Ошибка поиска: %s" % e
             if zvuk_error:
