@@ -12,7 +12,6 @@ statFound:Новых
 statDownloaded:Скачано
 statSkipped:Пропущено
 statFailed:Ошибки
-statTotal:Всего
 settingsTitle:⚙️ Настройки
 scanBtn:▶ Запустить
 stopBtn:⏹ Стоп

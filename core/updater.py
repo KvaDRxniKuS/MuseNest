@@ -17,7 +17,6 @@ import os
 import re
 import sys
 import zipfile
-from datetime import datetime
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
@@ -58,24 +57,16 @@ def _http_get(url, timeout=60):
 def parse_channel(text):
     val = "stable"
     for line in text.splitlines():
-        s = line.strip().lstrip("\ufeff")
+        s = line.strip().lstrip("﻿")
         if not s or s.startswith("#"):
             continue
         val = s.lower()
-    if val in ("beta", "dev", "nightly"):
-        return "beta"
-    # «main»/«master» are explicit stable wishes, not typos — stable.
-    return "stable"
+    return "beta" if val in ("beta", "dev", "nightly") else "stable"
 
 
 def read_channel():
-    # The data/ copy (next to config.json — where the user actually edits
-    # settings) wins over a root copy: start.py used to auto-create a root
-    # default «stable», which silently overrode a deliberate data/ «beta»
-    # and pulled main (0.5.50) on every run.bat — a downgrade loop that
-    # looked like «the update button does nothing».
-    for path in (os.path.join(HERE, "data", "update_channel.txt"),
-                 os.path.join(HERE, "update_channel.txt")):
+    for path in (os.path.join(HERE, "update_channel.txt"),
+                 os.path.join(HERE, "data", "update_channel.txt")):
         if os.path.isfile(path):
             try:
                 with open(path, "r", encoding="utf-8-sig") as f:
@@ -117,50 +108,23 @@ def remote_version(branch):
         return None
 
 
-def _commit_date(sha):
-    """ISO committer date (naive UTC) of a commit; datetime.min on parse
-    failure — mirrors start.py's proven by-date beta rule."""
-    url = f"https://api.github.com/repos/{REPO_OWNER}/{REPO_NAME}/commits/{sha}"
-    data = json.loads(_http_get(url, timeout=15).decode("utf-8"))
-    date_s = (
-        ((data.get("commit") or {}).get("committer") or {}).get("date")
-        or ((data.get("commit") or {}).get("author") or {}).get("date")
-        or ""
-    )
-    try:
-        return datetime.fromisoformat(
-            date_s.replace("Z", "+00:00")).replace(tzinfo=None)
-    except ValueError:
-        return datetime.min
-
-
 def newest_branch():
-    """The branch whose last commit is the newest (the launcher's beta
-    rule). A previous implementation picked «the first non-default branch
-    from the alphabetical list» and let main overwrite the choice
-    unconditionally — on beta the in-app updater therefore always resolved
-    MAIN (0.5.50): the check said «актуальна» and the force button
-    re-installed the old main zip while start.py (its own, correct
-    by-date logic) kept pulling the real tip at boot. Same tie-break as
-    start.py: on equal dates a non-default branch wins."""
+    """The most recently pushed branch (the launcher's beta rule)."""
     url = (f"https://api.github.com/repos/{REPO_OWNER}/{REPO_NAME}"
            f"/branches?per_page=100")
     items = json.loads(_http_get(url, timeout=20).decode("utf-8"))
-    best, best_dt = DEFAULT_BRANCH, datetime.min
+    best, best_sha = DEFAULT_BRANCH, ""
     for item in items:
         name = item.get("name") or ""
         if not name:
             continue
-        sha = ((item.get("commit") or {}).get("sha")) or name
-        try:
-            dt = _commit_date(sha)
-        except (HTTPError, URLError, OSError, json.JSONDecodeError):
-            dt = datetime.min
-        better = dt > best_dt
-        if dt == best_dt and name != DEFAULT_BRANCH and best == DEFAULT_BRANCH:
-            better = True
-        if better:
-            best_dt, best = dt, name
+        if name == DEFAULT_BRANCH:
+            best, best_sha = name, ((item.get("commit") or {}).get("sha")
+                                    or "")
+            continue
+        if not best_sha:
+            best, best_sha = name, ((item.get("commit") or {}).get("sha")
+                                    or "")
     return best
 
 
@@ -238,8 +202,7 @@ def _spawn_windows_restarter():
         "import os, subprocess, sys, time\n"
         "time.sleep(3)\n"
         "os.chdir(%r)\n"
-        "subprocess.Popen([sys.executable, 'start.py'], "
-        "creationflags=0x08000000)\n"
+        "subprocess.Popen([sys.executable, 'start.py'])\n"
     ) % (HERE,)
     flags = getattr(subprocess, "DETACHED_PROCESS", 0) \
         | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
