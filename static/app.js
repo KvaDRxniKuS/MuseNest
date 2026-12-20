@@ -856,6 +856,10 @@ function nativeCollectOptions() {
     subs_lang: g("ndSubsLangs") || "ru,en",
     subs_auto: c("ndSubsAuto"),
     extra_args: g("ndExtra").trim(),
+    trim: c("ndTrim"),
+    trim_start: g("ndTrimStart").trim(),
+    trim_end: g("ndTrimEnd").trim(),
+    trim_keyframes: c("ndTrimKeyframes"),
   };
 }
 
@@ -878,9 +882,70 @@ function nativeOptionsChanged() {
       folderCustom.dataset.touched = "1";
     });
   }
+  const trimRow = document.getElementById("ndTrimRow");
+  if (trimRow) trimRow.style.display =
+    (document.getElementById("ndTrim") || {}).checked ? "flex" : "none";
+  const trimHint = document.getElementById("ndTrimHint");
+  if (trimHint) trimHint.style.display =
+    (document.getElementById("ndTrim") || {}).checked ? "" : "none";
   const thumb = document.getElementById("ndEmbedThumb") || {};
   if (mode === "video_only" && thumb.checked) thumb.checked = false;
   nativePreviewSoon();
+}
+
+function nativeFmtDur(s) {
+  s = Number(s) || 0;
+  if (!s) return "";
+  const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60),
+        x = Math.round(s % 60);
+  const mm = String(m).padStart(2, "0"), ss = String(x).padStart(2, "0");
+  return h ? (h + ":" + mm + ":" + ss) : (m + ":" + ss);
+}
+
+let _nativeInfoTimer = null;
+
+function nativeInfoSoon() {
+  if (_nativeInfoTimer) clearTimeout(_nativeInfoTimer);
+  _nativeInfoTimer = setTimeout(nativeInfo, 600);
+}
+
+async function nativeInfo() {
+  const url = (document.getElementById("ndUrl") || {}).value || "";
+  const card = document.getElementById("ndInfoCard");
+  const errBox = document.getElementById("ndInfoError");
+  if (!url.trim() || card == null) {
+    if (card) card.style.display = "none";
+    if (errBox) errBox.style.display = "none";
+    return;
+  }
+  try {
+    const res = await fetch("/api/native/info", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ url }),
+    });
+    const data = await res.json();
+    if (data.ok) {
+      const thumb = document.getElementById("ndInfoThumb");
+      if (thumb) {
+        if (data.thumbnail) { thumb.src = data.thumbnail; thumb.style.display = ""; }
+        else { thumb.removeAttribute("src"); thumb.style.display = "none"; }
+      }
+      const t = document.getElementById("ndInfoTitle");
+      if (t) t.textContent = data.title || "";
+      const m = document.getElementById("ndInfoMeta");
+      if (m) m.textContent = [data.channel, nativeFmtDur(data.duration)]
+        .filter(Boolean).join(" · ");
+      if (card) card.style.display = "flex";
+      if (errBox) errBox.style.display = "none";
+    } else {
+      if (card) card.style.display = "none";
+      if (errBox) {
+        errBox.textContent = "⚠ " + (data.message || "Не получить данные видео");
+        errBox.style.display = "";
+      }
+    }
+  } catch (err) { /* transient network hiccup — keep the previous state */ }
 }
 
 function nativePreviewSoon() {

@@ -7,7 +7,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;800&family=JetBrains+Mono:wght@400;700&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="/static/style.css?v=0.5.76">
+<link rel="stylesheet" href="/static/style.css?v=0.5.77">
 </head>
 <body>
 <div class="container">
@@ -355,7 +355,7 @@
       <h2 id="dlTabTitle">⬇️ Нативный загрузчик (yt-dlp)</h2>
 
       <div style="display:flex;gap:0.5rem;flex-wrap:wrap;">
-        <input id="ndUrl" type="text" autocomplete="off" placeholder="🔗 Ссылка YouTube (или любого поддерживаемого yt-dlp сайта)…" style="flex:1;min-width:260px;" oninput="nativePreviewSoon()" onkeydown="if(event.key==='Enter')nativeStart()">
+        <input id="ndUrl" type="text" autocomplete="off" placeholder="🔗 Ссылка YouTube (или любого поддерживаемого yt-dlp сайта)…" style="flex:1;min-width:260px;" oninput="nativePreviewSoon(); nativeInfoSoon()" onkeydown="if(event.key==='Enter')nativeStart()">
         <button id="ndStartBtn" class="btn btn-primary" onclick="nativeStart()">⬇️ Скачать</button>
         <button id="ndCancelBtn" class="btn btn-danger" onclick="nativeCancel()" style="display:none;">⏹ Стоп</button>
       </div>
@@ -480,6 +480,29 @@
         <code id="ndPreview" style="display:block;background:rgba(8,10,15,0.5);border:1px solid var(--card-border);border-radius:6px;padding:0.5rem 0.7rem;font-size:0.72rem;line-height:1.5;word-break:break-all;white-space:pre-wrap;color:var(--text-muted);font-family: var(--mono, monospace);">—</code>
       </div>
 
+      <!-- Preview card (0.5.77): thumbnail + title + channel + duration -->
+      <div id="ndInfoError" class="msg" style="display:none;color:#ef4444;font-size:0.78rem;margin-top:0.5rem;"></div>
+      <div id="ndInfoCard" style="display:none;margin-top:0.6rem;border:1px solid var(--card-border);border-radius:8px;padding:0.6rem;gap:0.7rem;align-items:center;background:rgba(255,255,255,0.02);">
+        <img id="ndInfoThumb" alt="" style="width:120px;border-radius:6px;flex:none;display:none;">
+        <div style="min-width:0;">
+          <div id="ndInfoTitle" style="font-size:0.85rem;font-weight:600;overflow:hidden;text-overflow:ellipsis;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;"></div>
+          <div id="ndInfoMeta" style="font-size:0.75rem;color:var(--text-muted);margin-top:2px;"></div>
+        </div>
+      </div>
+
+      <!-- Trim in/out (0.5.77) -->
+      <div style="display:flex;gap:0.9rem;flex-wrap:wrap;align-items:center;margin-top:0.6rem;">
+        <label class="check" style="margin:0;"><input id="ndTrim" type="checkbox" onchange="nativeOptionsChanged()"> <span id="ndTrimLabel">✂️ Обрезать фрагмент (in/out)</span></label>
+        <span id="ndTrimRow" style="display:none;gap:0.4rem;align-items:center;flex-wrap:wrap;">
+          <span style="font-size:0.78rem;color:var(--text-muted);">Начало:</span>
+          <input id="ndTrimStart" type="text" autocomplete="off" placeholder="0:01:30 или 90" style="width:120px;font-size:0.78rem;" oninput="nativeOptionsChanged()">
+          <span style="font-size:0.78rem;color:var(--text-muted);">Конец:</span>
+          <input id="ndTrimEnd" type="text" autocomplete="off" placeholder="до конца" style="width:120px;font-size:0.78rem;" oninput="nativeOptionsChanged()">
+          <label class="check" style="margin:0;"><input id="ndTrimKeyframes" type="checkbox" onchange="nativeOptionsChanged()"> <span style="font-size:0.75rem;">точная резка (перекодирование границ)</span></label>
+        </span>
+      </div>
+      <div class="hint" id="ndTrimHint" style="display:none;">Формат: секунды или Ч:ММ:СС. Пустое «Начало» = с самого начала, пустое «Конец» = до конца. «Точная резка» перекодирует стыки (медленнее, но без артефактов на границах).</div>
+
       <div id="ndProgressWrap" style="display:none;margin-top:0.8rem;">
         <div class="tmeta" style="display:flex;justify-content:space-between;gap:0.5rem;">
           <span id="ndStage">—</span>
@@ -497,7 +520,7 @@
 </div>
 
 <script>window.MUSENEST_BOOT_VERSION = "{{ app_version or '' }}";</script>
-<script src="/static/app.js?v=0.5.76"></script>
+<script src="/static/app.js?v=0.5.77"></script>
 </body>
 </html>
 

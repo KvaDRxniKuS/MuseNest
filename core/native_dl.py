@@ -129,6 +129,22 @@ def build_args(options, cfg=None):
         # «single» и всё неизвестное — только это видео (без догадок)
         argv += ["--no-playlist"]
 
+    # ---- trim (in/out), 0.5.77 ----------------------------------------------
+    if o.get("trim"):
+        ok_a, a = _parse_timestamp(o.get("trim_start"))
+        ok_b, b = _parse_timestamp(o.get("trim_end"))
+        if not ok_a or not ok_b:
+            raise ValueError("Границы фрагмента: секунды или Ч:ММ:СС "
+                             "(напр. 90 или 0:01:30)")
+        if a is not None or b is not None:
+            lo = _fmt_secs(a) if a is not None else "0"
+            hi = _fmt_secs(b) if b is not None else "inf"
+            if a is not None and b is not None and b <= a:
+                raise ValueError("Конец фрагмента должен быть позже начала")
+            argv += ["--download-sections", f"*{lo}-{hi}"]
+            if o.get("trim_keyframes"):
+                argv += ["--force-keyframes-at-cuts"]
+
     # ---- metadata / covers / subs ------------------------------------------
     if o.get("embed_metadata"):
         argv += ["--embed-metadata"]
@@ -175,6 +191,70 @@ def build_args(options, cfg=None):
             raise ValueError("Не разобрать дополнительные аргументы: %s" % e)
 
     return argv
+
+
+def _parse_timestamp(v):
+    """User in/out bound -> (ok, seconds | None). Empty = (True, None) —
+    an open edge; garbage = (False, None) — refused, never guessed.
+    Accepts 90, 1:30, 0:01:30."""
+    s = str(v or "").strip()
+    if not s:
+        return True, None
+    if not re.match(r"^\d{1,3}(:\d{1,2}){0,2}$", s):
+        return False, None
+    parts = [int(p) for p in s.split(":")]
+    secs = 0
+    for p in parts:
+        secs = secs * 60 + p
+    return True, secs
+
+
+def _fmt_secs(v):
+    return str(int(v)) if float(v).is_integer() else ("%.1f" % v)
+
+
+_INFO_CACHE = {}
+_INFO_TTL = 600.0
+_INFO_LOCK = threading.Lock()
+
+
+def fetch_info(url, cfg=None):
+    """Video metadata for the preview card (0.5.77): title, channel,
+    duration, thumbnail — one flat-ish extraction, cached per URL for
+    10 minutes so typing does not refetch. Raises ValueError (bad url)
+    or RuntimeError (extraction failed) — both carry human messages."""
+    u = normalize_url(url)
+    if not u:
+        raise ValueError("Некорректная ссылка — нужен http(s) URL")
+    now = time.time()
+    with _INFO_LOCK:
+        hit = _INFO_CACHE.get(u)
+        if hit and now - hit[0] < _INFO_TTL:
+            return hit[1]
+    import yt_dlp
+    opts = dict(yt_mod._base_opts(cfg))
+    opts.update({"quiet": True, "no_warnings": True, "noplaylist": True,
+                 "skip_download": True})
+    try:
+        with yt_dlp.YoutubeDL(opts) as ydl:
+            info = ydl.extract_info(u, download=False)
+    except Exception as e:
+        msg = " ".join(str(e).split())[:180]
+        raise RuntimeError("Не получить данные видео: %s" % msg)
+    if not info:
+        raise RuntimeError("Видео не найдено (или сайт не поддерживается)")
+    out = {
+        "title": str(info.get("title") or "")[:200],
+        "channel": str(info.get("channel") or info.get("uploader") or "")[:120],
+        "duration": int(info.get("duration") or 0),
+        "thumbnail": str(info.get("thumbnail") or ""),
+        "webpage_url": str(info.get("webpage_url") or u),
+        "view_count": info.get("view_count"),
+        "upload_date": str(info.get("upload_date") or ""),
+    }
+    with _INFO_LOCK:
+        _INFO_CACHE[u] = (time.time(), out)
+    return out
 
 
 def machine_args(url, options, cfg=None):

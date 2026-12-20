@@ -896,6 +896,21 @@ def native_download():
     return jsonify({"ok": True, "job_id": job_id, "command": command})
 
 
+@app.route("/api/native/info", methods=["POST"])
+def native_info():
+    """Preview-card metadata for the pasted link (0.5.77): title, channel,
+    duration, thumbnail. Extraction failures come back as a 502 with a
+    human message — the card just shows them inline."""
+    data = request.get_json(force=True, silent=True) or {}
+    try:
+        info = native_dl.fetch_info(data.get("url"), cfg_mod.load_config())
+    except ValueError as e:
+        return jsonify({"ok": False, "message": str(e)}), 400
+    except RuntimeError as e:
+        return jsonify({"ok": False, "message": str(e)}), 502
+    return jsonify(dict(ok=True, **info))
+
+
 @app.route("/api/native/state", methods=["GET"])
 def native_state():
     job_id = request.args.get("job_id") or ""
