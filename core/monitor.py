@@ -16,6 +16,7 @@ from . import downloader as dl_mod
 from . import tags as tags_mod
 from . import covers as covers_mod
 from . import qualifiers
+from . import config as _cfg_base
 
 # Set global socket timeout so yt-dlp requests don't hang forever
 socket.setdefaulttimeout(35)
@@ -62,17 +63,27 @@ def _downloader_for(track_id, cfg, artist_name):
     return dl_mod.resolve_downloader(cfg=cfg, artist=entry)
 
 
-def _build_folder(cfg, artist_name, album_name):
+def artist_folder_path(cfg, artist_name):
+    """Pure path of an artist's folder (0.5.73 «Открыть папку артиста»):
+    the same rules the downloader builds folders by (save_folder + the
+    artist's genre_path categories + sanitized name), but NO makedirs and
+    no album level — the caller decides what to do with the path."""
     genre_path = ""
     entry = _artist_entry_by_name(cfg, artist_name)
     if entry:
         genre_path = entry.get("genre_path", "")
+    base = cfg.get("save_folder", "downloads")
     if genre_path:
-        path_parts = ([cfg.get("save_folder", "downloads")] + [p.strip() for p in genre_path.split("/") if p.strip()]
-                      + [_sanitize(artist_name), _sanitize(album_name)])
-        folder = os.path.join(*path_parts)
+        parts = ([base] + [p.strip() for p in genre_path.split("/") if p.strip()]
+                 + [_sanitize(artist_name)])
     else:
-        folder = os.path.join(cfg.get("save_folder", "downloads"), _sanitize(artist_name), _sanitize(album_name))
+        parts = [base, _sanitize(artist_name)]
+    return os.path.normpath(os.path.join(*parts))
+
+
+def _build_folder(cfg, artist_name, album_name):
+    folder = os.path.join(artist_folder_path(cfg, artist_name),
+                          _sanitize(album_name))
     os.makedirs(folder, exist_ok=True)
     return folder
 
@@ -119,7 +130,13 @@ def _artist_channels(spot_artist, cfg):
     Empty when the artist has none: the global YouTube search is then used
     as before. The metadata page stays the source of truth for the catalog;
     channels only constrain where the audio is looked for.
-    """
+
+    Every entry is NORMALIZED at read time (0.5.68): a canonical channel
+    link is kept, a VIDEO link (watch/shorts/youtu.be — saved by hand or by
+    an older UI) is resolved to its channel once (cached), anything else is
+    dropped with a warning — a raw watch URL used to make the whole zone
+    empty («normalize_channel_input» rejected it → nothing was ever found
+    «с какого-то перепугу»)."""
     want = str(spot_artist or "").strip().casefold()
     for a in cfg.get("artists", []):
         if isinstance(a, dict) and str(a.get("name") or "").strip().casefold() == want:
@@ -129,8 +146,27 @@ def _artist_channels(spot_artist, cfg):
             out = []
             for ch in raw:
                 ch = str(ch or "").strip()
-                if ch:
-                    out.append(ch)
+                if not ch:
+                    continue
+                canon = yt_mod.normalize_channel_input(ch)
+                if canon:
+                    if canon not in out:
+                        out.append(canon)
+                    continue
+                parsed = yt_mod.normalize_manual_track_url(ch)
+                if parsed and parsed[0] == "youtube":
+                    channel = yt_mod.fetch_video_channel(parsed[1], cfg)
+                    if channel and channel not in out:
+                        out.append(channel)
+                    elif not channel:
+                        status.log.warning(
+                            "Каналы %s: видео-ссылка %r не разрешена в "
+                            "канал (сеть/извлечение) — пропущена",
+                            spot_artist, ch)
+                    continue
+                status.log.warning(
+                    "Каналы %s: значение %r не похоже на канал YouTube — "
+                    "пропущено", spot_artist, ch)
             return out
     return []
 
@@ -196,13 +232,13 @@ def process_track(track, spot_artist, cfg, worker_id=1):
             status.log.info("Поиск по каналу артиста (%d шт.) для %s - %s",
                             len(channels), spot_artist, track_name)
             results = yt_mod.search_in_channels(channels, track_name, spot_artist,
-                                                limit=20, cfg=cfg,
+                                                limit=25, cfg=cfg,
                                                 album_name=track.get("album_name"))
             if not results:
                 status.log.warning("В каналах артиста %s ничего похожего на %r не найдено "
                                    "(глобальный поиск отключён)", spot_artist, track_name)
         else:
-            results = yt_mod.search_youtube(query, limit=15, cfg=cfg)
+            results = yt_mod.search_youtube(query, limit=25, cfg=cfg)
     except Exception as e:
         if _stopped():
             set_thread_state(worker_id, "idle", "Остановлено")
@@ -402,10 +438,10 @@ def _force_one(tm, cfg, worker_id):
                 status.log.info("Форс-поиск по каналу артиста (%d шт.) для %s - %s",
                                 len(channels), spot_artist, track_name)
                 results = yt_mod.search_in_channels(channels, track_name, spot_artist,
-                                                    limit=20, cfg=cfg,
+                                                    limit=25, cfg=cfg,
                                                     album_name=album_name)
             else:
-                results = yt_mod.search_youtube(f"{spot_artist} {track_name}", limit=20, cfg=cfg)
+                results = yt_mod.search_youtube(f"{spot_artist} {track_name}", limit=25, cfg=cfg)
         except Exception as e:
             msg = "Ошибка поиска: %s" % e
             if zvuk_error:
@@ -485,13 +521,69 @@ def _force_one(tm, cfg, worker_id):
     return res
 
 
-def force_download_tracks(tasks, cfg, worker_id=1):
+def manual_download(kind, track_id, artist_name, track_name, cfg):
+    """Manual one-off download (0.5.67): a pasted YouTube or Zvuk link, run
+    through the SAME pipelines as library downloads — pacing, proxy, tags
+    with covers, tracks.db row, verifier-friendly layout.
+
+    Returns ``{"ok": bool, "path"|"message": ..., "source": kind}``.
+    The file lands in save_folder (optionally under the artist subfolder)
+    with proper ID3 tags, so the library import/repair picks it up
+    naturally."""
+    track_name = str(track_name or "").strip() or "Ручная загрузка"
+    artist_name = str(artist_name or "").strip()
+    dur = 0
+    save_folder = cfg.get("save_folder", "downloads")
+    if not os.path.isabs(save_folder):
+        save_folder = os.path.join(_cfg_base.BASE_DIR, save_folder)
+    folder = save_folder
+    if artist_name:
+        folder = os.path.join(folder, _sanitize(artist_name))
+    os.makedirs(folder, exist_ok=True)
+    out_no_ext = os.path.join(folder, _sanitize(track_name))
+    os.makedirs(os.path.dirname(out_no_ext), exist_ok=True)
+
+    try:
+        if kind == "zvuk":
+            final = _zvuk_download(track_id, out_no_ext, None,
+                                   artist_name or track_name, track_name,
+                                   dur, cfg)
+        else:
+            yt_mod.download_audio(
+                "https://www.youtube.com/watch?v=" + track_id, out_no_ext,
+                quality=str(cfg.get("audio_quality", "320")), cfg=cfg)
+            final = out_no_ext + ".mp3"
+            if not os.path.exists(final):
+                raise RuntimeError("yt-dlp не создал файл (проверьте "
+                                   "ffmpeg/cookies/сеть)")
+            tags_mod.tag_mp3(final, artist_name or track_name, track_name,
+                             None, cover_url=None)
+            db_mod.add_track(artist_name or track_name, track_name,
+                             "manual-yt-" + track_id, track_id, final, dur)
+            status.inc("downloaded")
+        status.log.info("Ручная загрузка (%s): %s — %s -> %s",
+                        kind, artist_name or "—", track_name, final)
+        return {"ok": True, "path": final, "source": kind}
+    except Exception as e:
+        if status.status.get("stop_requested"):
+            return {"ok": False, "message": "Остановлено пользователем",
+                    "source": kind}
+        status.log.warning("Ручная загрузка не удалась (%s): %s — %s",
+                           kind, artist_name or "—", track_name, e)
+        return {"ok": False, "message": str(e), "source": kind}
+
+
+def force_download_tracks(tasks, cfg, worker_id=100):
     """Force-download a list of track tasks (built by library.collect_download_tasks).
 
     Runs in a background job and returns the per-track results *in task order*
     so the caller can surface the real downloader error to the user. Tasks run
     concurrently on ``download_threads`` pool workers (the same threads the
     scan uses), each labeled with its own worker id in the UI.
+
+    Default ``worker_id`` is 100 (0.5.70): a force job may now run DURING a
+    scan, and ids 1..N belong to the scan's own workers — force labels go to
+    100+ so they never clobber the scan's thread states.
     """
     tasks = list(tasks or [])
     results = [None] * len(tasks)
@@ -558,8 +650,11 @@ def _run_force_task(tm, cfg, worker_id, result=None):
     """
     spot_artist = tm.get("artist") or ""
     track_name = tm.get("track_name") or ""
-    status.status["current_artist"] = spot_artist
-    status.status["current_stage"] = f"Форс-загрузка: {spot_artist} — {track_name}"
+    # During a scan the scan's own stage text wins — force labels live in
+    # the thread states (ids 100+), don't clobber the global stage line.
+    if not status.status.get("running"):
+        status.status["current_artist"] = spot_artist
+        status.status["current_stage"] = f"Форс-загрузка: {spot_artist} — {track_name}"
     if worker_id is not None:
         res = _force_one(tm, cfg, worker_id)
     else:

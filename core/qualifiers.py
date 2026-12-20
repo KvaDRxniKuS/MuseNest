@@ -34,6 +34,13 @@ _DROP = [
     r"no\s+vocals?", r"vocals?\s+removed", r"без\s+вокала",
     r"без\s+голоса", r"вырезан\S*\s+голос\S*",
     r"backing\s+track",
+    # Spoken-word content masquerading as tracks: podcast episodes and
+    # audiobook chapters matched by name (real downloads: «подкасты вместо
+    # Altare и FFH»). «radio» deliberately absent — «radio edit» is a
+    # legitimate official mix, not spoken word.
+    r"podcasts?", r"подкаст\S*",
+    r"audiobooks?", r"аудиокниг\w*",
+    r"interviews?", r"интервью",
 ]
 
 # Different performance of the song; family-tagged so versions can be

@@ -1,10 +1,11 @@
 """System-tray mode: MuseNest runs as a background process.
 
 The dispatcher web page does not have to stay visible: a tray icon (green
-"play" badge) keeps the app reachable — click opens the UI, «Выход» stops
-the process. Everything here is optional: without pystray/Pillow or without
-a display (headless servers, the test sandbox) the app simply keeps its
-old console behaviour.
+"play" badge) keeps the app reachable — click opens the UI, «Перезапустить»
+restarts the app (the auto-update restart flow), «Выход» stops the process.
+Everything here is optional: without pystray/Pillow or without a display
+(headless servers, the test sandbox) the app simply keeps its old console
+behaviour.
 """
 import os
 import threading
@@ -97,6 +98,22 @@ def autostart_disable():
 _ICON = None   # the live pystray.Icon (for a clean removal on restart)
 
 
+def restart_from_tray():
+    """The «Перезапустить» menu item (0.5.76): the SAME restart flow the
+    auto-update uses — the tray icon is removed cleanly (no ghost), then a
+    detached helper re-launches start.py on Windows (execv is forbidden
+    there — the pythonw quirk), posix execv. Reloads the code/config
+    without hunting for the process in Task Manager."""
+    status.log.info("Перезапуск MuseNest из трея…")
+    try:
+        from . import updater as upd_mod
+        upd_mod.restart_now()
+        return True
+    except Exception as e:
+        status.log.warning("Не удалось перезапустить из трея: %s", e)
+        return False
+
+
 def stop():
     """Remove the tray icon cleanly (used before a self-update restart):
     no ghost icon is left in the tray for a stray click to hit."""
@@ -162,6 +179,8 @@ def start(port, on_exit=None):
             items.append(pystray.MenuItem(
                 "Запуск при старте системы", _toggle_autostart,
                 checked=lambda item: autostart_enabled()))
+        items.append(pystray.MenuItem("Перезапустить", lambda icon, item:
+                                      restart_from_tray()))
         items.append(pystray.MenuItem("Выход", _quit))
         menu = pystray.Menu(*items)
         icon = pystray.Icon(

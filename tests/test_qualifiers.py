@@ -27,6 +27,20 @@ class Classifier(unittest.TestCase):
             self.assertEqual(qual.classify(
                 title, "Привычка", "Три дня дождя"), "drop", title)
 
+    def test_spoken_word_content_is_dropped(self):
+        # 0.5.59: подкасты/интервью/аудиокниги не скачались как треки
+        # («подкасты вместо Altare и FFH»)
+        for title in ("Altare Podcast #12 — Best Music", "Эпизод: подкаст",
+                      "Interview with Altare", "Интервью с артистом",
+                      "Аудиокнига. Глава 1", "FFH audiobook chapter 2"):
+            self.assertEqual(qual.classify(title, "Shine", "Altare"),
+                             "drop", title)
+
+    def test_radio_edit_is_not_spoken_word(self):
+        # «radio edit» — легальный официальный микс, НЕ разговорный контент
+        self.assertNotEqual(qual.classify(
+            "Shine (Radio Edit)", "Shine", "Altare"), "drop")
+
     def test_performances_are_penalised(self):
         for title in ("MIRAJ — Basic Bitches (Live)",
                       "Три дня дождя — Привычка (Концерт в Москве)",
