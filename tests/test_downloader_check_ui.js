@@ -517,20 +517,7 @@ const MIRAJ_CH = "https://www.youtube.com/channel/UCp61iuJMfqfYTomVA50RlrQ";
 /* saveSettings() repopulates the form from the server response — the stub must
    echo the POSTed body back, exactly like the real backend does. */
 const settingsFetch = (url, opts) => Promise.resolve({
-  json: () => Promise.resolve((() => {
-    const body = JSON.parse((opts && opts.body) || "{}");
-    if (url === "/api/youtube/channel_from_video") {
-      // mirror the real endpoint: channel links normalize in place, video
-      // links resolve (stubbed to their channel), junk is refused
-      const u = String(body.url || "");
-      const ch = u.match(/^https:\/\/www\.youtube\.com\/(channel\/UC[0-9A-Za-z_-]+|@[0-9A-Za-z._-]+)$/);
-      if (ch) return { ok: true, channel: "https://www.youtube.com/" + ch[1] };
-      const vid = u.match(/[?&]v=([0-9A-Za-z_-]{11})/);
-      if (vid) return { ok: true, channel: "https://www.youtube.com/channel/UCres" + vid[1].slice(-6) };
-      return { ok: false, message: "Не похоже на ссылку YouTube (канал или видео)" };
-    }
-    return body;
-  })()),
+  json: () => Promise.resolve(JSON.parse((opts && opts.body) || "{}")),
 });
 
 check("the artist card renders a channel pill with the channel count", () => {

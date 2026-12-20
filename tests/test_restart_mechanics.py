@@ -65,7 +65,7 @@ class WindowsRestarter(unittest.TestCase):
              mock.patch.object(upd.os, "execv",
                                side_effect=lambda *a: exited.append("execv")):
             try:
-                upd.restart_now()
+                upd._restart()
             except SystemExit:
                 pass
         tstop.assert_called_once()
