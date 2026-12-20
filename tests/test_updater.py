@@ -94,7 +94,7 @@ class CheckAndApply(unittest.TestCase):
         with mock.patch.object(upd, "current_version",
                                return_value="0.5.42"), \
              mock.patch.object(upd, "_http_get", return_value=blob), \
-             mock.patch.object(upd, "_restart",
+             mock.patch.object(upd, "restart_now",
                                side_effect=lambda: restart_calls.append(1)):
             res = self._run((0, 5, 43), do_restart=True)
 
@@ -130,7 +130,7 @@ class CheckAndApply(unittest.TestCase):
         with mock.patch.object(upd, "current_version",
                                return_value="0.5.42"), \
              mock.patch.object(upd, "_http_get", return_value=blob), \
-             mock.patch.object(upd, "_restart", side_effect=lambda: None):
+             mock.patch.object(upd, "restart_now", side_effect=lambda: None):
             self._run((0, 5, 43), do_restart=False)
 
         self.assertEqual(open(cfg).read(), '{"mine": true}',
@@ -151,7 +151,7 @@ class CheckAndApply(unittest.TestCase):
         with mock.patch.object(upd, "current_version",
                                return_value="1.2.3"), \
              mock.patch.object(upd, "_http_get", return_value=blob), \
-             mock.patch.object(upd, "_restart",
+             mock.patch.object(upd, "restart_now",
                                side_effect=lambda: restart_calls.append(1)):
             res = self._run((1, 2, 3), force=True)
 
@@ -169,7 +169,7 @@ class CheckAndApply(unittest.TestCase):
         with mock.patch.object(upd, "current_version",
                                return_value="1.2.3"), \
              mock.patch.object(upd, "_http_get", return_value=blob), \
-             mock.patch.object(upd, "_restart", side_effect=lambda: None):
+             mock.patch.object(upd, "restart_now", side_effect=lambda: None):
             res = self._run((1, 2, 4), force=True)
 
         self.assertEqual(res["action"], "updated")

@@ -7,7 +7,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;800&family=JetBrains+Mono:wght@400;700&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="/static/style.css?v=0.5.50">
+<link rel="stylesheet" href="/static/style.css?v=0.5.76">
 </head>
 <body>
 <div class="container">
@@ -41,7 +41,16 @@
     <div class="stat-card ok"><div class="label" id="statDownloaded">Скачано</div><div class="value" id="stDownloaded">0</div></div>
     <div class="stat-card skip"><div class="label" id="statSkipped">Пропущено</div><div class="value" id="stSkipped">0</div></div>
     <div class="stat-card err"><div class="label" id="statFailed">Ошибки</div><div class="value" id="stFailed">0</div></div>
+    <div class="stat-card"><div class="label" id="statTotal">Всего</div><div class="value" id="stTotal">0</div><div id="stTotalDetail" style="font-size:0.66rem;color:var(--text-muted);margin-top:2px;white-space:nowrap;"></div></div>
   </div>
+
+  <!-- ===== Tabs (0.5.75): Библиотека | Нативный загрузчик (Stacher-like) ===== -->
+  <div class="maintabs" id="mainTabs" style="display:flex;gap:0.4rem;margin-bottom:1rem;flex-wrap:wrap;">
+    <button id="tabBtnLibrary" class="btn tab-btn tab-btn-active" onclick="showMainTab('library')" style="border-radius: 8px 8px 0 0;">📚 Библиотека</button>
+    <button id="tabBtnDownloader" class="btn btn-secondary tab-btn" onclick="showMainTab('downloader')" style="border-radius: 8px 8px 0 0;">⬇️ Загрузчик</button>
+  </div>
+
+  <div id="tabPageLibrary">
 
   <div class="layout">
     <!-- LEFT: controls + settings -->
@@ -279,7 +288,6 @@
         <div style="display:flex;gap:0.5rem;margin-top:0.35rem;">
           <input id="ytLinkInput" type="text" autocomplete="off" placeholder="🔗 YouTube-ссылка на артиста (канал или видео) — необязательно" style="flex:1;min-width:0;font-size:0.78rem;padding:0.25rem 0.5rem;" onkeydown="if(event.key==='Enter')addArtist()">
         </div>
-        </div>
         <div style="display:flex;gap:0.4rem;align-items:center;margin-top:0.35rem;">
           <span id="targetFolderLabel" style="font-size:0.72rem;color:var(--text-muted);white-space:nowrap;">📁 Папка:</span>
           <select id="targetFolder" onchange="setTargetFolder(this.value)" title="Папка, в которую попадут новые артисты" style="flex:1;min-width:0;font-size:0.78rem;padding:0.2rem 0.35rem;"></select>
@@ -288,6 +296,14 @@
       </div>
       <div class="hint">Вводи имя — появятся совпадения; можно вставить ссылку или ID артиста.</div>
       
+      <!-- ===== Ручная загрузка одного трека по ссылке (0.5.67) ===== -->
+      <div id="manualDownloadBox" style="display:flex;gap:0.4rem;margin-top:0.5rem;flex-wrap:wrap;">
+        <input id="manualDownloadUrl" type="text" autocomplete="off" placeholder="🔗 Ссылка YouTube/Zvuk — скачать трек вручную" style="flex:1;min-width:150px;font-size:0.78rem;padding:0.3rem 0.5rem;" onkeydown="if(event.key==='Enter')manualDownload()">
+        <input id="manualDownloadName" type="text" autocomplete="off" placeholder="Название (необязательно)" style="width:130px;font-size:0.78rem;padding:0.3rem 0.5rem;">
+        <input id="manualDownloadArtist" type="text" autocomplete="off" placeholder="Артист (необязательно)" style="width:120px;font-size:0.78rem;padding:0.3rem 0.5rem;">
+        <button id="manualDownloadBtn" class="btn btn-small btn-secondary" onclick="manualDownload()" title="Скачать трек по ссылке (YouTube/Zvuk)">⬇️</button>
+      </div>
+
       <div style="display:flex; gap:0.4rem; margin-top: 0.4rem; margin-bottom: 0.1rem; flex-wrap: wrap;">
         <button id="libCheckBtn" class="btn btn-secondary btn-small" style="flex:1; min-width: 90px;" onclick="checkLibraryFiles()" title="Сверить наличие файлов на диске">🔍 Сверить файлы</button>
         <button id="libUpdateBtn" class="btn btn-secondary btn-small" style="flex:1; min-width: 90px;" onclick="updateLibraryMetadata()" title="Загрузить структуру альбомов и треков из сети">🔄 Обновить из сети</button>
@@ -331,9 +347,157 @@
       </table>
     </section>
   </div>
+  </div><!-- /tabPageLibrary -->
+
+  <!-- ===== tabPageDownloader (0.5.75): нативный загрузчик в духе Stacher ===== -->
+  <div id="tabPageDownloader" style="display:none;">
+    <section class="col" style="max-width: 980px; margin: 0 auto;">
+      <h2 id="dlTabTitle">⬇️ Нативный загрузчик (yt-dlp)</h2>
+
+      <div style="display:flex;gap:0.5rem;flex-wrap:wrap;">
+        <input id="ndUrl" type="text" autocomplete="off" placeholder="🔗 Ссылка YouTube (или любого поддерживаемого yt-dlp сайта)…" style="flex:1;min-width:260px;" oninput="nativePreviewSoon()" onkeydown="if(event.key==='Enter')nativeStart()">
+        <button id="ndStartBtn" class="btn btn-primary" onclick="nativeStart()">⬇️ Скачать</button>
+        <button id="ndCancelBtn" class="btn btn-danger" onclick="nativeCancel()" style="display:none;">⏹ Стоп</button>
+      </div>
+
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:0.6rem;margin-top:0.8rem;">
+        <div class="field">
+          <label for="ndMode" id="ndModeLabel">🎬 Режим</label>
+          <select id="ndMode" onchange="nativeOptionsChanged()">
+            <option value="video" id="ndm_video">Видео + аудио</option>
+            <option value="audio" id="ndm_audio">Только аудио (конвертация)</option>
+            <option value="video_only" id="ndm_video_only">Только видео (без звука)</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="ndQuality" id="ndQualityLabel">🎯 Качество видео</label>
+          <select id="ndQuality" onchange="nativeOptionsChanged()">
+            <option value="best" id="ndq_best">Лучшее доступное</option>
+            <option value="2160" id="ndq_2160">2160p (4K)</option>
+            <option value="1440" id="ndq_1440">1440p (2K)</option>
+            <option value="1080" id="ndq_1080">1080p (Full HD)</option>
+            <option value="720" id="ndq_720">720p (HD)</option>
+            <option value="480" id="ndq_480">480p</option>
+            <option value="360" id="ndq_360">360p</option>
+          </select>
+        </div>
+        <div class="field" id="ndAudioFormatWrap">
+          <label for="ndAudioFormat" id="ndAudioFormatLabel">🎵 Аудио-формат</label>
+          <select id="ndAudioFormat" onchange="nativeOptionsChanged()">
+            <option value="mp3" id="ndaf_mp3">mp3</option>
+            <option value="m4a" id="ndaf_m4a">m4a</option>
+            <option value="opus" id="ndaf_opus">opus</option>
+            <option value="flac" id="ndaf_flac">flac</option>
+            <option value="best" id="ndaf_best">Без конвертации (как есть)</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="ndContainer" id="ndContainerLabel">📦 Контейнер</label>
+          <select id="ndContainer" onchange="nativeOptionsChanged()">
+            <option value="" id="ndc_as_is">Как есть</option>
+            <option value="mp4" id="ndc_mp4">mp4</option>
+            <option value="mkv" id="ndc_mkv">mkv</option>
+            <option value="webm" id="ndc_webm">webm</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="ndPlaylist" id="ndPlaylistLabel">📑 Плейлист</label>
+          <select id="ndPlaylist" onchange="nativeOptionsChanged()">
+            <option value="single" id="ndp_single">Только это видео</option>
+            <option value="full" id="ndp_full">Весь плейлист</option>
+            <option value="first:5" id="ndp_first5">Первые 5</option>
+            <option value="first:10" id="ndp_first10">Первые 10</option>
+            <option value="last:5" id="ndp_last5">Последние 5</option>
+            <option value="last:10" id="ndp_last10">Последние 10</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="ndFolder" id="ndFolderLabel">📁 Папка сохранения</label>
+          <select id="ndFolder" onchange="nativeOptionsChanged()">
+            <option value="" id="ndf_base">Папка библиотеки</option>
+            <option value="YouTube" id="ndf_yt">Папка библиотеки / YouTube</option>
+            <option value="custom" id="ndf_custom" style="display:none;"></option>
+          </select>
+          <input id="ndFolderCustom" type="text" placeholder="Свой путь…" style="display:none;margin-top:0.3rem;font-size:0.78rem;" oninput="nativeOptionsChanged()">
+        </div>
+        <div class="field">
+          <label for="ndCookies" id="ndCookiesLabel">🍪 Куки из браузера</label>
+          <select id="ndCookies" onchange="nativeOptionsChanged()">
+            <option value="" id="ndck_none">Не использовать</option>
+            <option value="chrome" id="ndck_chrome">Chrome</option>
+            <option value="firefox" id="ndck_firefox">Firefox</option>
+            <option value="edge" id="ndck_edge">Edge</option>
+            <option value="brave" id="ndck_brave">Brave</option>
+            <option value="opera" id="ndck_opera">Opera</option>
+            <option value="vivaldi" id="ndck_vivaldi">Vivaldi</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="ndRate" id="ndRateLabel">🐢 Лимит скорости</label>
+          <select id="ndRate" onchange="nativeOptionsChanged()">
+            <option value="" id="ndr_none">Без лимита</option>
+            <option value="10M" id="ndr_10m">10 МБ/с</option>
+            <option value="5M" id="ndr_5m">5 МБ/с</option>
+            <option value="1M" id="ndr_1m">1 МБ/с</option>
+            <option value="500K" id="ndr_500k">500 КБ/с</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="ndFragments" id="ndFragmentsLabel">⚡ Фрагментов параллельно</label>
+          <select id="ndFragments" onchange="nativeOptionsChanged()">
+            <option value="1" id="ndfr_1">1 (последовательно)</option>
+            <option value="4" id="ndfr_4">4</option>
+            <option value="8" id="ndfr_8">8</option>
+            <option value="16" id="ndfr_16">16 (быстро, заметнее для сети)</option>
+          </select>
+        </div>
+        <div class="field" style="grid-column: 1 / -1;">
+          <label for="ndTemplate" id="ndTemplateLabel">📝 Шаблон имени файла</label>
+          <input id="ndTemplate" type="text" placeholder="%(title)s [%(id)s].%(ext)s" style="font-family: var(--mono, monospace); font-size: 0.78rem;" oninput="nativeOptionsChanged()">
+          <div class="hint" id="ndTemplateHint">Поля: %(title)s, %(id)s, %(channel)s, %(upload_date)s, %(resolution)s…</div>
+        </div>
+      </div>
+
+      <div style="display:flex;gap:0.9rem;flex-wrap:wrap;margin-top:0.5rem;">
+        <label class="check"><input id="ndEmbedMeta" type="checkbox" onchange="nativeOptionsChanged()"> <span id="ndEmbedMetaLabel">Вшить метаданные</span></label>
+        <label class="check"><input id="ndEmbedThumb" type="checkbox" onchange="nativeOptionsChanged()"> <span id="ndEmbedThumbLabel">Вшить обложку</span></label>
+        <label class="check"><input id="ndEmbedSubs" type="checkbox" onchange="nativeOptionsChanged()"> <span id="ndEmbedSubsLabel">Вшить субтитры</span></label>
+      </div>
+      <div id="ndSubsRow" style="display:none;gap:0.5rem;align-items:center;flex-wrap:wrap;margin-top:0.3rem;margin-left:1.2rem;">
+        <span style="font-size:0.78rem;color:var(--text-muted);" id="ndSubsLangsLabel">Языки:</span>
+        <input id="ndSubsLangs" type="text" value="ru,en" style="width:130px;font-size:0.78rem;" oninput="nativeOptionsChanged()">
+        <label class="check" style="margin:0;"><input id="ndSubsAuto" type="checkbox" onchange="nativeOptionsChanged()"> <span style="font-size:0.78rem;" id="ndSubsAutoLabel">авто-субтитры тоже</span></label>
+      </div>
+
+      <details style="margin-top:0.7rem;">
+        <summary id="ndExtraSummary" style="cursor:pointer;font-size:0.82rem;color:var(--text-muted);">➕ Дополнительные аргументы yt-dlp (для опытных)</summary>
+        <input id="ndExtra" type="text" placeholder="напр. --write-description --sub-format srt --no-part" style="width:100%;margin-top:0.4rem;font-family: var(--mono, monospace); font-size:0.78rem;" oninput="nativeOptionsChanged()">
+        <div class="hint" id="ndExtraHint">Добавляются в конец команды и могут переопределить любую опцию выше. Всё, что умеет yt-dlp.</div>
+      </details>
+
+      <div style="margin-top:0.7rem;">
+        <div style="font-size:0.68rem;text-transform:uppercase;letter-spacing:0.5px;color:var(--text-muted);font-weight:600;margin-bottom:3px;" id="ndPreviewLabel">Команда (можно скопировать в терминал)</div>
+        <code id="ndPreview" style="display:block;background:rgba(8,10,15,0.5);border:1px solid var(--card-border);border-radius:6px;padding:0.5rem 0.7rem;font-size:0.72rem;line-height:1.5;word-break:break-all;white-space:pre-wrap;color:var(--text-muted);font-family: var(--mono, monospace);">—</code>
+      </div>
+
+      <div id="ndProgressWrap" style="display:none;margin-top:0.8rem;">
+        <div class="tmeta" style="display:flex;justify-content:space-between;gap:0.5rem;">
+          <span id="ndStage">—</span>
+          <span id="ndSpeedEta"></span>
+        </div>
+        <div class="tbar"><div class="tbar-fill" id="ndBar" style="width:0%"></div></div>
+      </div>
+
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-top:0.8rem;">
+        <button id="ndOpenFolderBtn" class="btn btn-secondary btn-small" style="display:none;" onclick="nativeOpenFolder()">📁 Открыть папку</button>
+      </div>
+      <div id="ndLog" class="log-box" style="max-height: 300px; font-family: var(--mono, monospace); font-size: 0.7rem; margin-top: 0.5rem;"></div>
+    </section>
+  </div>
 </div>
 
-<script src="/static/app.js?v=0.5.50"></script>
+<script>window.MUSENEST_BOOT_VERSION = "{{ app_version or '' }}";</script>
+<script src="/static/app.js?v=0.5.76"></script>
 </body>
 </html>
 

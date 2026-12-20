@@ -12,6 +12,7 @@ statFound:New
 statDownloaded:Downloaded
 statSkipped:Skipped
 statFailed:Errors
+statTotal:Total
 settingsTitle:⚙️ Settings
 scanBtn:▶ Start
 stopBtn:⏹ Stop
