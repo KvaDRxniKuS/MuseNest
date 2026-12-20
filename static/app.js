@@ -800,6 +800,247 @@ async function manualDownload() {
   }
 }
 
+/* =========================================================================
+ * Нативный загрузчик (0.5.75) — вкладка в духе Stacher: настоящий yt-dlp со
+ * всеми аргументами в человекочитаемом виде + живой превью команды.
+ * ========================================================================= */
+
+let _mainTab = "library";
+let _nativeTimer = null;
+let _nativeJobId = null;
+let _nativePreviewTimer = null;
+
+function showMainTab(tab) {
+  _mainTab = tab;
+  const lib = document.getElementById("tabPageLibrary");
+  const dl = document.getElementById("tabPageDownloader");
+  const bLib = document.getElementById("tabBtnLibrary");
+  const bDl = document.getElementById("tabBtnDownloader");
+  if (!lib || !dl || !bLib || !bDl) return;
+  const ru = currentLang.startsWith("RU");
+  lib.style.display = tab === "library" ? "" : "none";
+  dl.style.display = tab === "downloader" ? "" : "none";
+  bLib.className = "btn " + (tab === "library" ? "tab-btn-active" : "btn-secondary");
+  bDl.className = "btn " + (tab === "downloader" ? "tab-btn-active" : "btn-secondary");
+  bLib.textContent = ru ? "📚 Библиотека" : "📚 Library";
+  bDl.textContent = ru ? "⬇️ Загрузчик" : "⬇️ Downloader";
+  try { localStorage.setItem("musenest_maintab", tab); } catch (e) {}
+  if (tab === "downloader") nativeOptionsChanged();
+}
+
+function restoreMainTab() {
+  let saved = null;
+  try { saved = localStorage.getItem("musenest_maintab"); } catch (e) {}
+  showMainTab(saved === "downloader" ? "downloader" : "library");
+}
+
+function nativeCollectOptions() {
+  const g = (id) => (document.getElementById(id) || {}).value || "";
+  const c = (id) => { const el = document.getElementById(id); return !!(el && el.checked); };
+  let folder = g("ndFolder");
+  if (folder === "custom") folder = g("ndFolderCustom").trim();
+  return {
+    mode: g("ndMode") || "video",
+    quality: g("ndQuality") || "best",
+    audio_format: g("ndAudioFormat") || "mp3",
+    container: g("ndContainer") || "",
+    playlist: g("ndPlaylist") || "single",
+    folder: folder,
+    cookies_browser: g("ndCookies") || "",
+    rate_limit: g("ndRate") || "",
+    concurrent_fragments: g("ndFragments") || "1",
+    filename_template: g("ndTemplate").trim(),
+    embed_metadata: c("ndEmbedMeta"),
+    embed_thumbnail: c("ndEmbedThumb"),
+    embed_subs: c("ndEmbedSubs"),
+    subs_lang: g("ndSubsLangs") || "ru,en",
+    subs_auto: c("ndSubsAuto"),
+    extra_args: g("ndExtra").trim(),
+  };
+}
+
+function nativeOptionsChanged() {
+  // dependent rows
+  const mode = (document.getElementById("ndMode") || {}).value || "video";
+  const audioWrap = document.getElementById("ndAudioFormatWrap");
+  if (audioWrap) audioWrap.style.display = mode === "audio" ? "" : "none";
+  const subsRow = document.getElementById("ndSubsRow");
+  if (subsRow) subsRow.style.display =
+    (document.getElementById("ndEmbedSubs") || {}).checked ? "flex" : "none";
+  const folderSel = document.getElementById("ndFolder") || {};
+  const folderCustom = document.getElementById("ndFolderCustom");
+  if (folderCustom) folderCustom.style.display =
+    folderSel.value === "custom" ? "" : "none";
+  if (folderSel.value === "custom" && !folderCustom.dataset.touched) {
+    // once: keep whatever the user typed on later toggles
+    folderCustom.dataset.touched = "1";
+    folderCustom.addEventListener("input", () => {
+      folderCustom.dataset.touched = "1";
+    });
+  }
+  const thumb = document.getElementById("ndEmbedThumb") || {};
+  if (mode === "video_only" && thumb.checked) thumb.checked = false;
+  nativePreviewSoon();
+}
+
+function nativePreviewSoon() {
+  if (_nativePreviewTimer) clearTimeout(_nativePreviewTimer);
+  _nativePreviewTimer = setTimeout(nativePreview, 300);
+}
+
+async function nativePreview() {
+  const url = (document.getElementById("ndUrl") || {}).value || "";
+  const box = document.getElementById("ndPreview");
+  if (!url.trim()) {
+    if (box) box.textContent = "—";
+    return;
+  }
+  try {
+    const res = await fetch("/api/native/preview", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(Object.assign({ url }, nativeCollectOptions())),
+    });
+    const data = await res.json();
+    if (box) box.textContent = data.command || (data.message ? "⚠ " + data.message : "—");
+  } catch (err) {
+    if (box) box.textContent = "⚠ " + err;
+  }
+}
+
+function nativeRenderLog(st) {
+  const box = document.getElementById("ndLog");
+  if (!box) return;
+  const lines = (st.log || []).slice(-80);
+  const html = lines.map((l) => {
+    const t = esc(l);
+    if (l.startsWith("ERROR") || l.includes("ERROR:")) {
+      return `<div style="color:#ef4444;">${t}</div>`;
+    }
+    if (l.startsWith("$")) {
+      return `<div style="color:#8b5cf6;">${t}</div>`;
+    }
+    if (l.startsWith("PROG|")) return "";
+    return `<div>${t}</div>`;
+  }).join("");
+  box.innerHTML = html;
+  if (box.scrollTop + box.clientHeight < box.scrollHeight - 40) return;
+  box.scrollTop = box.scrollHeight;
+}
+
+function nativeRenderState(st) {
+  const wrap = document.getElementById("ndProgressWrap");
+  const bar = document.getElementById("ndBar");
+  const stage = document.getElementById("ndStage");
+  const se = document.getElementById("ndSpeedEta");
+  const cancelBtn = document.getElementById("ndCancelBtn");
+  const startBtn = document.getElementById("ndStartBtn");
+  const openBtn = document.getElementById("ndOpenFolderBtn");
+  const running = st.state === "running";
+  if (wrap) wrap.style.display = running ? "" : "none";
+  if (cancelBtn) cancelBtn.style.display = running ? "" : "none";
+  if (startBtn) startBtn.disabled = running;
+  if (openBtn) openBtn.style.display = st.state === "done" ? "" : "none";
+  if (bar) bar.style.width = (st.percent || 0) + "%";
+  if (stage) {
+    let t = st.stage || "";
+    if (st.title) t = t + " — " + st.title;
+    if (st.files && st.files.length > 1) t = t + ` [${st.files.length}]`;
+    stage.textContent = t;
+    stage.style.color = st.state === "error" ? "#ef4444" : "";
+  }
+  if (se) se.textContent = running ? `${st.speed || ""} ${st.eta ? "· ETA " + st.eta : ""}` : "";
+  if (st.state === "error" && stage) stage.textContent = "⚠️ " + (st.error || "Ошибка");
+  if (st.state === "cancelled" && stage) stage.textContent = "⏹ " + (st.error || "Остановлено");
+  if (st.state === "done" && stage) {
+    const ru = currentLang.startsWith("RU");
+    stage.textContent = (ru ? "✅ Готово: " : "✅ Done: ") +
+      (st.files || []).map((f) => esc(f)).join(", ");
+  }
+  nativeRenderLog(st);
+}
+
+async function nativeStart() {
+  const url = (document.getElementById("ndUrl") || {}).value || "";
+  if (!url.trim()) {
+    alert(currentLang.startsWith("RU") ? "Вставь ссылку" : "Paste a link first");
+    return;
+  }
+  const btn = document.getElementById("ndStartBtn");
+  try {
+    if (btn) btn.disabled = true;
+    const res = await fetch("/api/native/download", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(Object.assign({ url }, nativeCollectOptions())),
+    });
+    const data = await res.json();
+    if (data.ok && data.job_id) {
+      _nativeJobId = data.job_id;
+      try { localStorage.setItem("musenest_native_job", data.job_id); } catch (e) {}
+      if (_nativeTimer) clearInterval(_nativeTimer);
+      _nativeTimer = setInterval(nativePoll, 800);
+      await nativePoll();
+      showMainTab("downloader");
+    } else {
+      alert("Error: " + (data.message || "Не удалось запустить загрузку"));
+    }
+  } catch (err) {
+    alert("Error: " + err);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+async function nativePoll() {
+  if (!_nativeJobId) return;
+  try {
+    const res = await fetch("/api/native/state?job_id=" + encodeURIComponent(_nativeJobId));
+    if (res.status === 404) {
+      clearInterval(_nativeTimer);
+      _nativeTimer = null;
+      _nativeJobId = null;
+      return;
+    }
+    const st = await res.json();
+    if (!st.ok) return;
+    nativeRenderState(st);
+    if (st.state !== "running" && _nativeTimer) {
+      clearInterval(_nativeTimer);
+      _nativeTimer = null;
+    }
+  } catch (err) { /* transient network hiccup — keep polling */ }
+}
+
+async function nativeCancel() {
+  if (!_nativeJobId) return;
+  try {
+    await fetch("/api/native/cancel", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ job_id: _nativeJobId }),
+    });
+    await nativePoll();
+  } catch (err) {
+    alert("Error: " + err);
+  }
+}
+
+async function nativeOpenFolder() {
+  if (!_nativeJobId) return;
+  try {
+    const res = await fetch("/api/native/open_result", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ job_id: _nativeJobId }),
+    });
+    const data = await res.json();
+    if (!data.ok && data.message) alert("Error: " + data.message);
+  } catch (err) {
+    alert("Error: " + err);
+  }
+}
+
 async function openArtistFolder(artName) {
   try {
     const res = await fetch("/api/open_folder", {
@@ -2685,6 +2926,7 @@ document.addEventListener("DOMContentLoaded", async () => {
   // leave every field hidden with no way to enter a key.
   applySourceVisibility();
   restoreTargetFolder();
+  restoreMainTab();
   loadSettings();
   
   await loadAvailableLanguages();

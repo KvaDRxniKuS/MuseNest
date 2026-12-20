@@ -19,6 +19,7 @@ from core import status, db, monitor, library as lib_mod
 from core import jobs as jobs_mod
 from core import updater as updater_mod
 from core import youtube as yt_mod
+from core import native_dl
 from core import winproc as _winproc
 from flask import Flask, render_template, request, jsonify
 
@@ -862,6 +863,69 @@ def open_track_file():
         return jsonify({"ok": False, "message": "Путь вне библиотеки"}), 400
     _os_reveal_file(path)
     return jsonify({"ok": True, "path": path})
+
+
+# ---------------------------------------------------------------------------
+# Нативный загрузчик видео (0.5.75) — вкладка в духе Stacher
+# ---------------------------------------------------------------------------
+
+@app.route("/api/native/preview", methods=["POST"])
+def native_preview():
+    """Equivalent yt-dlp command for the current human-readable options —
+    «все аргументы в человекочитаемом виде», live preview before the run."""
+    data = request.get_json(force=True, silent=True) or {}
+    url = native_dl.normalize_url(data.get("url"))
+    if not url:
+        return jsonify({"ok": False, "command": ""})
+    try:
+        command = native_dl.command_preview(url, data, cfg_mod.load_config())
+    except ValueError as e:
+        return jsonify({"ok": False, "command": "", "message": str(e)})
+    return jsonify({"ok": True, "command": command})
+
+
+@app.route("/api/native/download", methods=["POST"])
+def native_download():
+    """Start a native yt-dlp download in its own thread (NOT the bg-job
+    queue — a long video must not block library resolve jobs)."""
+    data = request.get_json(force=True, silent=True) or {}
+    try:
+        job_id, command = native_dl.start_download(data.get("url"), data)
+    except ValueError as e:
+        return jsonify({"ok": False, "message": str(e)}), 400
+    return jsonify({"ok": True, "job_id": job_id, "command": command})
+
+
+@app.route("/api/native/state", methods=["GET"])
+def native_state():
+    job_id = request.args.get("job_id") or ""
+    st = native_dl.get_state(job_id)
+    if not st:
+        return jsonify({"ok": False, "message": "No such download"}), 404
+    return jsonify({"ok": True, **st})
+
+
+@app.route("/api/native/cancel", methods=["POST"])
+def native_cancel():
+    data = request.get_json(force=True, silent=True) or {}
+    if not native_dl.cancel(data.get("job_id") or ""):
+        return jsonify({"ok": False, "message": "Загрузка не активна"}), 404
+    return jsonify({"ok": True})
+
+
+@app.route("/api/native/open_result", methods=["POST"])
+def native_open_result():
+    """Open the finished download's target folder in the file manager —
+    the path comes from OUR registry (server-side), never from the client."""
+    data = request.get_json(force=True, silent=True) or {}
+    st = native_dl.get_state(data.get("job_id") or "")
+    if not st or not st.get("folder"):
+        return jsonify({"ok": False, "message": "Загрузка не найдена"}), 404
+    folder = st["folder"]
+    if not os.path.isdir(folder):
+        return jsonify({"ok": False, "message": "Папка не найдена"}), 404
+    _os_open_folder(folder)
+    return jsonify({"ok": True, "path": folder})
 
 
 # ---------------------------------------------------------------------------

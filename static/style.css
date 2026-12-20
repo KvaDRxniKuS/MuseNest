@@ -1140,3 +1140,15 @@ select option {
     transition-duration: 0.01ms !important;
   }
 }
+
+/* ===== Main tabs (0.5.75): Библиотека | Загрузчик ===== */
+.tab-btn {
+  padding: 0.45rem 1.1rem;
+  border-bottom: none;
+}
+.tab-btn-active {
+  background: linear-gradient(135deg, rgba(29, 185, 84, 0.18), rgba(29, 185, 84, 0.06));
+  border: 1px solid rgba(29, 185, 84, 0.45);
+  color: var(--text);
+  box-shadow: 0 0 12px rgba(29, 185, 84, 0.15);
+}
