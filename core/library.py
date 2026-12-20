@@ -444,14 +444,20 @@ def attach_source_urls(lib):
     Mutates and returns lib; the newest db row wins per (artist, track)."""
     import sqlite3
     from . import db as db_mod
+    from . import tags as tags_mod
     yt_map = {}
     try:
         conn = sqlite3.connect(db_mod.DB_PATH)
         cur = conn.cursor()
+        # Only genuine YouTube ids feed the map: Zvuk downloads store their
+        # own (zvuk-/numeric) id in the same column — letting one through
+        # would build watch?v=zvuk-123456 for a same-named YT track (0.5.78).
         cur.execute("SELECT artist, track, youtube_id FROM tracks "
                     "WHERE youtube_id IS NOT NULL AND youtube_id != '' "
                     "ORDER BY downloaded_at DESC")
         for artist, track, ytid in cur.fetchall():
+            if not tags_mod.is_youtube_id(ytid):
+                continue
             key = (str(artist or "").lower().strip(),
                    str(track or "").lower().strip())
             yt_map.setdefault(key, str(ytid))

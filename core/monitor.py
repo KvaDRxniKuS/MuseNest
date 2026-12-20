@@ -117,7 +117,10 @@ def _zvuk_download(track_id, out_no_ext, album_name, artist_name, track_name, du
     tags_mod.tag_mp3(final, artist_name, track_name, album_name,
                      cover_url=covers_mod.get_cover_url(artist_name,
                                                         album_name, cfg))
-    db_mod.add_track(artist_name, track_name, track_id, track_id, final, dur)
+    # youtube_id stays EMPTY for Zvuk files: the column means a YouTube
+    # video id — a zvuk id there built watch?v=zvuk-… links in the UI
+    # and could shadow a same-named YT track's real link (0.5.78).
+    db_mod.add_track(artist_name, track_name, track_id, "", final, dur)
     from . import library as lib_mod
     lib_mod.update_track_status(artist_name, album_name, track_id, downloaded=True, no_match=False, error_code="")
     status.inc("downloaded")
