@@ -58,26 +58,26 @@ class SourceLinks(unittest.TestCase):
 
     def test_youtube_link_from_the_db_row(self):
         self._seed([{"id": "sp-1", "name": "Shine"}])
-        db_mod.add_track("Altare", "Shine", "sp-1", "abc vid00001",
+        db_mod.add_track("Altare", "Shine", "sp-1", "vid00000111",
                          os.path.join(tempfile.mkdtemp(), "s.mp3"), 210000)
 
         lib = lib_mod.attach_source_urls(lib_mod.load_library())
         trk = lib["artists"][0]["albums"][0]["tracks"][0]
 
         self.assertEqual(trk["source_url"],
-                         "https://www.youtube.com/watch?v=abc vid00001")
+                         "https://www.youtube.com/watch?v=vid00000111")
         self.assertEqual(trk["source"], "youtube")
 
     def test_case_insensitive_match(self):
         self._seed([{"id": "sp-1", "name": "SHINE"}])
-        db_mod.add_track("altare", "shine", "sp-1", "vid000002",
+        db_mod.add_track("altare", "shine", "sp-1", "vid00000222",
                          os.path.join(tempfile.mkdtemp(), "s.mp3"), 210000)
 
         lib = lib_mod.attach_source_urls(lib_mod.load_library())
         trk = lib["artists"][0]["albums"][0]["tracks"][0]
 
         self.assertEqual(trk["source_url"],
-                         "https://www.youtube.com/watch?v=vid000002")
+                         "https://www.youtube.com/watch?v=vid00000222")
 
     def test_no_row_no_link(self):
         self._seed([{"id": "sp-x", "name": "Unheard"}])
@@ -90,9 +90,9 @@ class SourceLinks(unittest.TestCase):
 
     def test_newest_row_wins_for_replaced_downloads(self):
         self._seed([{"id": "sp-1", "name": "Shine"}])
-        db_mod.add_track("Altare", "Shine", "sp-old", "vid000003",
+        db_mod.add_track("Altare", "Shine", "sp-old", "vid00000333",
                          os.path.join(tempfile.mkdtemp(), "a.mp3"), 210000)
-        db_mod.add_track("Altare", "Shine", "sp-1", "vid000004",
+        db_mod.add_track("Altare", "Shine", "sp-1", "vid00000444",
                          os.path.join(tempfile.mkdtemp(), "b.mp3"), 210000)
 
         lib = lib_mod.attach_source_urls(lib_mod.load_library())
@@ -100,7 +100,7 @@ class SourceLinks(unittest.TestCase):
 
         # add_track updates the sp-1 row last -> its youtube_id is freshest
         self.assertEqual(trk["source_url"],
-                         "https://www.youtube.com/watch?v=vid000004")
+                         "https://www.youtube.com/watch?v=vid00000444")
 
     def test_library_endpoint_exposes_the_links(self):
         self._seed([{"id": "zvuk-999", "name": "Song"}])
