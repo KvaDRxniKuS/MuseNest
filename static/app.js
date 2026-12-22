@@ -2693,10 +2693,20 @@ function renderThreadTasks(st) {
         <div class="tmeta">${parts.map(esc).join(" · ")}</div>`;
     }
 
-    const threadLabel = currentLang.startsWith("RU") ? "Поток" : "Thread";
+    // Force slots (ids 100+) show as «💥 Форс N», not «Поток 100»: the
+    // 100+ numbering (0.5.70) keeps force labels away from the scan's
+    // own threads 1..N so a force job can run DURING a scan without
+    // clobbering the scan's states — but the internal slot number is
+    // not for users (0.5.81).
+    const widNum = parseInt(k, 10);
+    const isForce = !isNaN(widNum) && widNum >= 100;
+    const threadLabel = isForce
+      ? (currentLang.startsWith("RU") ? "💥 Форс" : "💥 Force")
+      : (currentLang.startsWith("RU") ? "Поток" : "Thread");
+    const slotShown = isForce ? String(widNum - 99) : esc(k);
 
     return `<div class="thread-row">
-      <div class="thread-head"><span class="tstate-dot ${meta.cls}"></span><b>[${threadLabel} ${esc(k)}]</b>&nbsp;${esc(task)}</div>
+      <div class="thread-head"><span class="tstate-dot ${meta.cls}"></span><b>[${threadLabel} ${slotShown}]</b>&nbsp;${esc(task)}</div>
       ${progressHtml}
     </div>`;
   }).join("");
