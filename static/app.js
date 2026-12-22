@@ -1106,6 +1106,36 @@ async function nativeOpenFolder() {
   }
 }
 
+async function pinTrack(trkId, current) {
+  const ru = currentLang.startsWith("RU");
+  const val = prompt(
+    ru ? "Ссылка YouTube/Zvuk для этого трека (пусто — вернуть автоматику):"
+       : "YouTube/Zvuk link for this track (empty = back to auto):",
+    current || "");
+  if (val === null) return;   // Cancel — no change
+  const url = val.trim();
+  try {
+    const res = await fetch("/api/track/pin_source", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ track_id: trkId, url: url || null }),
+    });
+    const data = await res.json();
+    if (data.ok) {
+      showLibStatus(url
+        ? (ru ? "⚓ Источник закреплён за треком — перекачка возьмёт его"
+              : "⚓ Source pinned — the next download uses it")
+        : (ru ? "⚓ Закрепление снято — обычная автоматика"
+              : "⚓ Pin cleared — back to automatic"));
+      loadLibrary();
+    } else if (data.message) {
+      alert("Error: " + data.message);
+    }
+  } catch (err) {
+    alert("Error: " + err);
+  }
+}
+
 async function openArtistFolder(artName) {
   try {
     const res = await fetch("/api/open_folder", {
@@ -1429,22 +1459,32 @@ async function moveFolderCategory(oldPath, targetParentPath) {
 function _trackSourcePillHtml(trk) {
   // The downloader-page button (0.5.66): YouTube watch page or Zvuk track
   // page — «иначе приходится открывать мп3 блокнотом и вырывать ссылку».
-  if (!trk || !trk.source_url) return "";
+  // 0.5.79: a USER-PINNED source (⚓) wins — blue pill, anchor icon.
+  if (!trk || (!trk.source_url && !trk.pinned_url)) return "";
   const isRu = currentLang.startsWith("RU");
-  const where = trk.source === "zvuk" ? "Zvuk" : "YouTube";
-  const title = isRu ? "Открыть страницу загрузчика (" + where + ")"
-                     : "Open the downloader page (" + where + ")";
-  return '<a class="source-pill" href="' + esc(trk.source_url) + '"' +
+  const pinned = !!trk.pinned_url;
+  const url = trk.pinned_url || trk.source_url;
+  const where = (pinned ? trk.pinned_source : trk.source) === "zvuk"
+    ? "Zvuk" : "YouTube";
+  const title = pinned
+    ? (isRu ? "⚓ Свой источник трека (" + where + ") — задан вручную"
+            : "⚓ Pinned track source (" + where + ") — set by hand")
+    : (isRu ? "Открыть страницу загрузчика (" + where + ")"
+            : "Open the downloader page (" + where + ")");
+  const border = pinned ? "rgba(56,189,248,0.45)" : "rgba(139,92,246,0.25)";
+  const hover = pinned ? "#38bdf8" : "#8b5cf6";
+  const bg = pinned ? "rgba(56,189,248,0.12)" : "rgba(139,92,246,0.08)";
+  const icon = pinned ? "⚓" : ico('link');
+  return '<a class="source-pill" href="' + esc(url) + '"' +
     ' target="_blank" rel="noopener" onclick="event.stopPropagation()"' +
     ' title="' + esc(title) + '"' +
     ' style="cursor: pointer; padding: 1px 5px; border-radius: 8px;' +
     ' font-size: 0.6rem; display: inline-flex; align-items: center;' +
-    ' gap: 2px; transition: all 0.15s ease;' +
-    ' background: rgba(139,92,246,0.08);' +
-    ' border: 1px solid rgba(139,92,246,0.25); color:var(--text-muted);"' +
-    ' onmouseover="this.style.borderColor=\'#8b5cf6\'; this.style.color=\'#8b5cf6\'"' +
-    ' onmouseout="this.style.borderColor=\'rgba(139,92,246,0.25)\';' +
-    ' this.style.color=\'var(--text-muted)\'">' + ico('link') + '</a>';
+    ' gap: 2px; transition: all 0.15s ease; background: ' + bg + ';' +
+    ' border: 1px solid ' + border + '; color:var(--text-muted);"' +
+    ' onmouseover="this.style.borderColor=\'' + hover + '\'; this.style.color=\'' + hover + '\'"' +
+    ' onmouseout="this.style.borderColor=\'' + border + '\';' +
+    ' this.style.color=\'var(--text-muted)\'">' + icon + '</a>';
 }
 
 function renderLibraryTree(filter = "") {
@@ -1819,6 +1859,7 @@ function renderLibraryTree(filter = "") {
                 <div style="display: flex; align-items: center; gap: 8px; flex-shrink: 0;" onclick="event.stopPropagation()">
                   ${_trackSourcePillHtml(trk)}
                   ${isDownloaded ? `<span class="folder-pill" onclick="openTrackFolder('${esc(trkId)}')" title="${esc(currentLang.startsWith("RU") ? "Открыть файл в проводнике" : "Reveal file in Explorer")}" style="cursor: pointer; padding: 1px 5px; border-radius: 8px; font-size: 0.6rem; font-weight: 500; display: inline-flex; align-items: center; gap: 2px; transition: all 0.15s ease; background: rgba(16,185,129,0.08); border: 1px solid rgba(16,185,129,0.25); color:var(--text-muted);" onmouseover="this.style.borderColor='#10b981'; this.style.color='#10b981'" onmouseout="this.style.borderColor='rgba(16,185,129,0.25)'; this.style.color='var(--text-muted)'">${ico('folder')}</span>` : ""}
+                  <span class="pin-pill" onclick="pinTrack('${esc(trkId)}', '${esc(trk.pinned_url || "")}')" title="${esc(currentLang.startsWith("RU") ? (trk.pinned_url ? "Изменить/убрать свой источник трека" : "Свой источник для трека (YouTube/Zvuk)") : (trk.pinned_url ? "Edit/clear the pinned track source" : "Pin a source to this track (YouTube/Zvuk)"))}" style="cursor: pointer; padding: 1px 5px; border-radius: 8px; font-size: 0.6rem; font-weight: 500; display: inline-flex; align-items: center; gap: 2px; transition: all 0.15s ease; background: ${(trk.pinned_url) ? "rgba(56,189,248,0.12)" : "rgba(255,255,255,0.03)"}; border: 1px solid ${(trk.pinned_url) ? "rgba(56,189,248,0.45)" : "rgba(255,255,255,0.08)"}; color:var(--text-muted);" onmouseover="this.style.borderColor='#38bdf8'; this.style.color='#38bdf8'" onmouseout="this.style.borderColor='${(trk.pinned_url) ? "rgba(56,189,248,0.45)" : "rgba(255,255,255,0.08)"}'; this.style.color='var(--text-muted)'">⚓</span>
                   <span class="force-pill" onclick="forceDownloadTrack('${esc(artId)}', '${esc(albId)}', '${esc(trkId)}', '${esc(artName)}')" title="${esc(currentLang.startsWith("RU") ? "Форс-загрузка трека" : "Force-download track")}" style="cursor: pointer; padding: 1px 5px; border-radius: 8px; font-size: 0.6rem; font-weight: 500; display: inline-flex; align-items: center; gap: 2px; transition: all 0.15s ease; background: rgba(56,189,248,0.08); border: 1px solid rgba(56,189,248,0.25); color:var(--text-muted);" onmouseover="this.style.borderColor='#38bdf8'; this.style.color='#38bdf8'" onmouseout="this.style.borderColor='rgba(56,189,248,0.25)'; this.style.color='var(--text-muted)'">
                     ${ico('bolt')}
                   </span>

@@ -445,6 +445,10 @@ def attach_source_urls(lib):
     import sqlite3
     from . import db as db_mod
     from . import tags as tags_mod
+    try:
+        manual_map = dict(cfg_mod.load_config().get("manual_tracks") or {})
+    except Exception:
+        manual_map = {}
     yt_map = {}
     try:
         conn = sqlite3.connect(db_mod.DB_PATH)
@@ -470,6 +474,18 @@ def attach_source_urls(lib):
             for alb in art.get("albums", []):
                 for trk in alb.get("tracks", []):
                     tid = str(trk.get("id") or "")
+                    pin = manual_map.get(tid) or {}
+                    if pin.get("id"):
+                        if pin.get("source") == "youtube":
+                            trk["pinned_url"] = ("https://www.youtube.com"
+                                                 "/watch?v=" + str(pin["id"]))
+                        elif pin.get("source") == "zvuk":
+                            trk["pinned_url"] = ("https://zvuk.com/track/"
+                                                 + str(pin["id"]))
+                        trk["pinned_source"] = str(pin.get("source") or "")
+                        if trk.get("pinned_url") and not trk.get("source_url"):
+                            trk["source_url"] = trk["pinned_url"]
+                            trk["source"] = trk["pinned_source"]
                     if tid.startswith("zvuk-"):
                         num = tid[len("zvuk-"):]
                         if num.isdigit():

@@ -88,7 +88,7 @@ def _build_folder(cfg, artist_name, album_name):
     return folder
 
 
-def _zvuk_download(track_id, out_no_ext, album_name, artist_name, track_name, dur, cfg):
+def _zvuk_download(track_id, out_no_ext, album_name, artist_name, track_name, dur, cfg, spotify_id=None):
     """Download a zvuk- track directly. Returns a result dict for callers that
     need one (force path); raises on failure for callers that handle it inline."""
     from . import zvuk as zv_mod
@@ -120,7 +120,7 @@ def _zvuk_download(track_id, out_no_ext, album_name, artist_name, track_name, du
     # youtube_id stays EMPTY for Zvuk files: the column means a YouTube
     # video id — a zvuk id there built watch?v=zvuk-… links in the UI
     # and could shadow a same-named YT track's real link (0.5.78).
-    db_mod.add_track(artist_name, track_name, track_id, "", final, dur)
+    db_mod.add_track(artist_name, track_name, spotify_id or track_id, "", final, dur)
     from . import library as lib_mod
     lib_mod.update_track_status(artist_name, album_name, track_id, downloaded=True, no_match=False, error_code="")
     status.inc("downloaded")
@@ -174,6 +174,56 @@ def _artist_channels(spot_artist, cfg):
     return []
 
 
+def _pinned_track(tid, cfg):
+    """The USER-PINNED source for THIS track (0.5.79) — (kind, id) or None.
+
+    Set via /api/track/pin_source (config.json «manual_tracks»): e.g. the
+    artist downloads from Zvuk overall but one track must come from an
+    exact YouTube video. Ids are normalized at save time — no guessing."""
+    m = (cfg.get("manual_tracks") or {}).get(str(tid or "")) or {}
+    kind = str(m.get("source") or "")
+    vid = str(m.get("id") or "").strip()
+    if kind == "youtube" and vid:
+        return ("youtube", vid)
+    if kind == "zvuk" and vid:
+        return ("zvuk", vid)
+    return None
+
+
+def _pinned_download(pinned, spot_artist, album_name, track_name, dur,
+                     cfg, worker_id, spotify_id=None):
+    """Download from the pinned source: the EXACT video/track the user
+    chose — no search, no matcher. Raises on failure so callers fall back
+    to the automatic flow. Counters: Zvuk counts inside _zvuk_download,
+    YouTube here (mirroring the normal branches)."""
+    kind, vid = pinned
+    folder = _build_folder(cfg, spot_artist, album_name)
+    out_no_ext = os.path.join(folder, _sanitize(track_name))
+    if kind == "zvuk":
+        set_thread_state(worker_id, "downloading", f"⚓ Zvuk: {track_name}")
+        return _zvuk_download(vid, out_no_ext, album_name, spot_artist,
+                              track_name, dur, cfg, spotify_id=spotify_id)
+    set_thread_state(worker_id, "downloading", f"⚓ YouTube: {track_name}")
+    yt_mod.download_audio("https://www.youtube.com/watch?v=" + vid,
+                          out_no_ext,
+                          quality=str(cfg.get("audio_quality", "320")),
+                          cfg=cfg)
+    final = out_no_ext + ".mp3"
+    tags_mod.tag_mp3(final, spot_artist, track_name, album_name,
+                     cover_url=covers_mod.get_cover_url(spot_artist,
+                                                        album_name, cfg))
+    db_mod.add_track(spot_artist, track_name, spotify_id or vid, vid, final,
+                     dur)
+    from . import library as lib_mod
+    lib_mod.update_track_status(spot_artist, album_name, spotify_id or vid,
+                                downloaded=True, no_match=False,
+                                error_code="")
+    status.inc("downloaded")
+    status.log.info("⚓ Закреплённое видео (%s): %s — %s", vid,
+                    spot_artist, track_name)
+    return final
+
+
 def process_track(track, spot_artist, cfg, worker_id=1):
     if _stopped():
         set_thread_state(worker_id, "idle", "Остановлено")
@@ -199,6 +249,21 @@ def process_track(track, spot_artist, cfg, worker_id=1):
         status.inc("failed")
         set_thread_state(worker_id, "idle", "⚠️ Фильтр: " + track_name)
         return
+
+    # Pinned source (0.5.79): the user pinned THIS track to an exact
+    # YouTube video / Zvuk track — no search, no matcher. On failure the
+    # normal automatic flow still runs.
+    pinned = _pinned_track(str(track.get("id") or ""), cfg)
+    if pinned:
+        try:
+            _pinned_download(pinned, spot_artist, album_name, track_name,
+                             dur, cfg, worker_id, spotify_id=track["id"])
+            set_thread_state(worker_id, "idle", "✅ Готово: " + track_name)
+            return
+        except Exception as e:
+            status.log.warning(
+                "⚓ Закреплённый источник не удался для %s — %s: %s "
+                "(дальше обычный поиск)", spot_artist, track_name, e)
 
     # Decide where to get the audio. zvuk- ids can only be served by Zvuk;
     # otherwise the per-artist/global downloader decides (youtube default).
@@ -417,6 +482,19 @@ def _force_one(tm, cfg, worker_id):
     from . import library as lib_mod
 
     def _run():
+        pinned = _pinned_track(track_id, cfg)
+        if pinned:
+            try:
+                _pinned_download(pinned, spot_artist, album_name,
+                                 track_name, dur, cfg, worker_id,
+                                 spotify_id=track_id)
+                return {"ok": True, "track": track_name,
+                        "message": f"⚓ Закреплённый источник "
+                                   f"({pinned[0]}): {pinned[1]}"}
+            except Exception as e:
+                status.log.warning(
+                    "⚓ Закреплённый источник не удался для %s — %s: %s "
+                    "(дальше обычный форс-поток)", spot_artist, track_name, e)
         folder = _build_folder(cfg, spot_artist, album_name)
         out_no_ext = os.path.join(folder, _sanitize(track_name))
 
@@ -683,6 +761,8 @@ def _validate_downloaded(spot_artist, tracks, cfg):
     for t in tracks:
         if _stopped():
             break
+        if _pinned_track(str(t.get("id") or ""), cfg):
+            continue   # the user pinned the exact source — never auto-replace
         row = db_mod.get_row_by_spotify_id(t.get("id"))
         if not row or not tags_mod.is_youtube_id(row.get("youtube_id")):
             continue

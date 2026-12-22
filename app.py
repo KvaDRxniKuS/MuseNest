@@ -865,6 +865,40 @@ def open_track_file():
     return jsonify({"ok": True, "path": path})
 
 
+@app.route("/api/track/pin_source", methods=["POST"])
+def pin_track_source():
+    """⚓ Свой источник для трека (0.5.79): «в общем артист загружается на
+    звуке, а конкретный трек хочется с ютуба» — track_id + ссылка
+    YouTube/Zvuk (normalized at save, no guessing). Empty url clears the
+    pin back to the automatic flow."""
+    data = request.get_json(force=True, silent=True) or {}
+    track_id = str(data.get("track_id") or "").strip()
+    if not track_id:
+        return jsonify({"ok": False, "message": "No track provided"}), 400
+    url = str(data.get("url") or "").strip()
+    c = cfg_mod.load_config()
+    manual = dict(c.get("manual_tracks") or {})
+    if not url:
+        if track_id in manual:
+            manual.pop(track_id)
+            c["manual_tracks"] = manual
+            cfg_mod.save_config(c)
+            status.log.info("⚓ Трек %s: закрепление снято (автоматика)",
+                            track_id)
+        return jsonify({"ok": True, "pinned": None})
+    parsed = yt_mod.normalize_manual_track_url(url)
+    if not parsed:
+        return jsonify({"ok": False,
+                        "message": "Не распознал ссылку — нужна "
+                                   "YouTube или Zvuk"}), 400
+    kind, vid = parsed
+    manual[track_id] = {"source": kind, "id": vid}
+    c["manual_tracks"] = manual
+    cfg_mod.save_config(c)
+    status.log.info("⚓ Трек %s закреплён за %s: %s", track_id, kind, vid)
+    return jsonify({"ok": True, "pinned": {"source": kind, "id": vid}})
+
+
 # ---------------------------------------------------------------------------
 # Нативный загрузчик видео (0.5.75) — вкладка в духе Stacher
 # ---------------------------------------------------------------------------
