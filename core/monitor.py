@@ -199,6 +199,17 @@ def _pinned_download(pinned, spot_artist, album_name, track_name, dur,
     kind, vid = pinned
     folder = _build_folder(cfg, spot_artist, album_name)
     out_no_ext = os.path.join(folder, _sanitize(track_name))
+    # «Перезапиши этот файл»: changing the pin + 💥 must actually REPLACE
+    # the old file. yt-dlp by default skips an existing target («has
+    # already been downloaded») — the stale mp3 is removed first.
+    stale = out_no_ext + ".mp3"
+    if os.path.exists(stale):
+        try:
+            os.remove(stale)
+            status.log.info("⚓ Перезаписываю %s закреплённым источником "
+                            "(%s)", stale, vid)
+        except OSError as e:
+            status.log.warning("⚓ Не удалить старый файл %s: %s", stale, e)
     if kind == "zvuk":
         set_thread_state(worker_id, "downloading", f"⚓ Zvuk: {track_name}")
         return _zvuk_download(vid, out_no_ext, album_name, spot_artist,

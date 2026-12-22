@@ -837,7 +837,17 @@ def repair_library_files(cfg):
     # and the tree status resets — the next scan downloads a proper
     # version, so «запись концерта» can never stay in place of the song.
     from . import verifier as ver_mod
+    # 0.5.79/0.5.80: a USER-PINNED source is a deliberate choice — the
+    # pinned video may legitimately differ from the Spotify metadata
+    # (duration, qualifiers), so the verifier must never delete its file
+    # (that would loop: scan re-downloads the pinned video, verifier
+    # deletes it again). A corrupted pinned file is the user's 💥 to redo.
+    try:
+        pinned_ids = {str(k) for k in (cfg.get("manual_tracks") or {})}
+    except Exception:
+        pinned_ids = set()
     metadata_deleted = 0
+    pinned_skipped = 0
     verified_ok = 0
     verified_bad = 0
     already_stamped = 0
@@ -847,9 +857,13 @@ def repair_library_files(cfg):
     try:
         conn = sqlite3.connect(db_mod.DB_PATH)
         cur = conn.cursor()
-        cur.execute("SELECT id, artist, track, filepath, duration_ms "
-                    "FROM tracks")
-        rows = cur.fetchall()
+        cur.execute("SELECT id, spotify_track_id, artist, track, filepath, "
+                    "duration_ms FROM tracks")
+        all_rows = cur.fetchall()
+        # the pin is keyed by the TREE track id — the row's spotify_track_id
+        pinned_skipped = sum(1 for r in all_rows
+                             if str(r[1]) in pinned_ids)
+        rows = [r for r in all_rows if str(r[1]) not in pinned_ids]
         # tree «verified» marks by (artist_lower, track_lower): the cheap
         # skip without opening the file.
         tree_verified = {}
@@ -865,7 +879,7 @@ def repair_library_files(cfg):
                                        str(trk.get("name") or "").lower())] \
                             = True
         changed_pairs = set()
-        for rid, artist, track, fpath, duration_ms in rows:
+        for rid, _spid, artist, track, fpath, duration_ms in rows:
             pair = (str(artist or "").lower(), str(track or "").lower())
             if not fpath or not os.path.exists(fpath):
                 continue          # stale rows are not this stage's business
@@ -942,6 +956,7 @@ def repair_library_files(cfg):
     stats["verified_bad"] = verified_bad
     stats["verified_by_code"] = verified_by_code
     stats["already_stamped"] = already_stamped
+    stats["pinned_skipped"] = pinned_skipped
     if metadata_deleted:
         reasons = ", ".join("%s: %d" % (c, n) for c, n in
                             sorted(verified_by_code.items()))
