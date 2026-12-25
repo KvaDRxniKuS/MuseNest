@@ -3075,6 +3075,10 @@ function renderLogs() {
   const logBox = document.getElementById("log");
   if (!logBox) return;
   
+  // 0.5.82: lines carry the artist whose processing produced them —
+  // consecutive lines of the same artist render under one 🎤 header;
+  // a line without a tag (boot history, scan summaries) closes the group.
+  let lastArtist = ""; // fresh render → the first artist always gets a header
   const logsHtml = currentLogsCached.map(l => {
     let msg = l.message || "";
     if (!currentLang.startsWith("RU")) {
@@ -3105,7 +3109,14 @@ function renderLogs() {
     const plainText = `[${l.ts}] ${l.level}: ${msg}`;
     const isCopied = (currentlyCopiedText && currentlyCopiedText.trim().replace(/\s+/g, ' ') === plainText.trim().replace(/\s+/g, ' '));
     
-    return `<div class="log-line ${esc(l.level)}" onclick="copyLogLine(this, this.innerText)" style="cursor: pointer; position: relative; padding-right: 70px; ${isCopied ? 'background-color: rgba(29, 185, 84, 0.25) !important;' : ''}" title="${currentLang.startsWith("RU") ? "Нажмите для копирования" : "Click to copy"}">[${esc(l.ts)}] ${esc(l.level)}: ${esc(msg)}${isCopied ? `<span class="copied-pill" style="position: absolute; right: 10px; top: 50%; transform: translateY(-50%); font-size: 0.62rem; background: #1db954; color: white; padding: 2px 6px; border-radius: 4px; font-weight: bold; z-index: 10; pointer-events: none; animation: fade-out 1.2s forwards; display: inline-block;">Copied!</span>` : ''}</div>`;
+    const line = `<div class="log-line ${esc(l.level)}" onclick="copyLogLine(this, this.innerText)" style="cursor: pointer; position: relative; padding-right: 70px; ${isCopied ? 'background-color: rgba(29, 185, 84, 0.25) !important;' : ''}" title="${currentLang.startsWith("RU") ? "Нажмите для копирования" : "Click to copy"}">[${esc(l.ts)}] ${esc(l.level)}: ${esc(msg)}${isCopied ? `<span class="copied-pill" style="position: absolute; right: 10px; top: 50%; transform: translateY(-50%); font-size: 0.62rem; background: #1db954; color: white; padding: 2px 6px; border-radius: 4px; font-weight: bold; z-index: 10; pointer-events: none; animation: fade-out 1.2s forwards; display: inline-block;">Copied!</span>` : ''}</div>`;
+    
+    const art = (l.artist || "").trim();
+    const header = (art && art !== lastArtist)
+      ? `<div class="log-artist" style="color:#1db954;font-weight:700;font-size:0.72rem;letter-spacing:0.4px;margin-top:6px;padding:2px 8px;border-left:2px solid #1db954;background:rgba(29,185,84,0.08);">🎤 ${esc(art)}</div>`
+      : "";
+    lastArtist = art;
+    return header + line;
   }).join("");
   
   if (logsHtml !== lastLogsHtml) {

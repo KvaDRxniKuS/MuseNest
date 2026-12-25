@@ -236,6 +236,7 @@ def _pinned_download(pinned, spot_artist, album_name, track_name, dur,
 
 
 def process_track(track, spot_artist, cfg, worker_id=1):
+    status.set_log_artist(spot_artist)  # 0.5.82: group the log by artist
     if _stopped():
         set_thread_state(worker_id, "idle", "Остановлено")
         return
@@ -485,6 +486,7 @@ def _force_one(tm, cfg, worker_id):
     (or failed) job never leaves the thread showing "busy / downloading".
     """
     spot_artist = tm["artist"]
+    status.set_log_artist(spot_artist)  # 0.5.82: group the log by artist
     album_name = tm.get("album") or "Unknown Album"
     track_name = tm.get("track_name") or ""
     track_id = str(tm.get("track_id") or "")
@@ -933,6 +935,7 @@ def scan_artist(src, artist_entry, cfg):
         return
 
     spot_artist = spotify_name or resolved
+    status.set_log_artist(spot_artist)  # 0.5.82: group the log by artist
     status.status["current_artist"] = spot_artist
     status.log.info("=== Scanning artist: %s ===", spot_artist)
 

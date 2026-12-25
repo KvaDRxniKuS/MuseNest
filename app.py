@@ -116,6 +116,15 @@ def _restore_last_state(log_path=None, cfg=None):
                     finished[0], finished[1], finished[2] or "—")
 
 
+# 0.5.82: the UI log box keeps its history across restarts — the tail of
+# tracker.log (the file handler always wrote it) seeds the buffer.
+try:
+    _hist = status.prefill_log_tail(os.path.join(BASE_DIR, "tracker.log"))
+    if _hist:
+        log.info("Загружено %d строк истории из tracker.log", _hist)
+except Exception:
+    log.exception("Log history prefill failed")
+
 db.init()
 status.status["ffmpeg"] = shutil.which("ffmpeg") is not None
 jobs_mod.start()
