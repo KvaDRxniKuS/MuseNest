@@ -857,6 +857,13 @@ def _stale_files_to_remove(replacements, spot_artist, cfg):
 
 
 def scan_artist(src, artist_entry, cfg):
+    # The artist context (0.5.82/0.5.84) is set from the CONFIGURED name
+    # right away — the resolution lines («Resolved artist by ID», «не
+    # разрешён, ищу по имени») belong to the artist's group too; the
+    # resolved name replaces it below.
+    status.set_log_artist(
+        artist_entry.get("name") if isinstance(artist_entry, dict)
+        else str(artist_entry or ""))
     if _stopped():
         return
 

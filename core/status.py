@@ -71,6 +71,17 @@ def get_logs():
 
 _RE_FILE_LOG = __import__("re").compile(
     r"^(\d{4})-(\d{2})-(\d{2}) (\d{2}):(\d{2}):(\d{2})[^ ]*\s+(\w+)\s(.*)$")
+# Scan markers let the history replay carry the artist tag (0.5.84):
+# everything between «=== Scanning artist: A ===» and the next marker
+# (or a scan summary) belongs to A — the per-track worker lines of that
+# window are all A's tracks. Resolution lines carry the artist in the
+# message and are tagged directly.
+_RE_SCAN_MARKER = __import__("re").compile(
+    r"=== Scanning artist: (.+?) ===")
+_RE_RESOLVED = __import__("re").compile(
+    r"Resolved artist by (?:ID|name): (.+?) \(")
+_RE_SCAN_BORDER = __import__("re").compile(
+    r"^(Scan finished\.|Начинаю сканирование|⏹ Запрошена принудительная остановка)")
 
 
 def prefill_log_tail(path, max_lines=400):
@@ -95,16 +106,30 @@ def prefill_log_tail(path, max_lines=400):
         if max(0, size - 512 * 1024) > 0:
             lines = lines[1:]  # drop the cut-off first line
         parsed = []
+        cur = ""
         for ln in lines[-max_lines:]:
             m = _RE_FILE_LOG.match(ln)
             if not m:
                 continue
             _y, mo, _d, hh, mm, ss, lvl, msg = m.groups()
+            artist = ""
+            mk = _RE_SCAN_MARKER.search(msg)
+            if mk:
+                cur = mk.group(1)          # a new artist block starts
+                artist = cur
+            elif _RE_SCAN_BORDER.match(msg):
+                cur = ""                   # the scan (or its stop) ended
+            else:
+                rv = _RE_RESOLVED.search(msg)
+                if rv:
+                    artist = rv.group(1)   # resolution line of the block
+                else:
+                    artist = cur
             parsed.append({
                 "ts": "%s.%s %s:%s:%s" % (mo, _d, hh, mm, ss),
                 "level": lvl,
                 "message": msg,
-                "artist": "",
+                "artist": artist,
             })
         with _lock:
             _log_buffer.extend(parsed)
