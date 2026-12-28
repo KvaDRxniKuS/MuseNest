@@ -64,6 +64,45 @@ class ResolveOrder(unittest.TestCase):
                 mock.patch.dict(sys.modules, {"imageio_ffmpeg": fake_mod}):
             self.assertEqual(fb.resolve_ffmpeg({}), fake)
 
+    def test_winget_links_symlink_found(self):
+        """`winget install ffmpeg` puts a symlink into
+        %LOCALAPPDATA%\Microsoft\WinGet\Links — but that PATH entry only
+        reaches processes started AFTER the install. The resolver looks
+        there directly, so a running-since-before app still finds it."""
+        lad = tempfile.mkdtemp()
+        self.addCleanup(lambda: shutil.rmtree(lad, ignore_errors=True))
+        link = os.path.join(lad, "Microsoft", "WinGet", "Links", "ffmpeg.exe")
+        os.makedirs(os.path.dirname(link))
+        open(link, "w").close()
+        with mock.patch.dict(os.environ, {"LOCALAPPDATA": lad}), \
+                mock.patch.object(fb.shutil, "which", return_value=None), \
+                mock.patch.dict(sys.modules, {"imageio_ffmpeg": None}):
+            self.assertEqual(fb.resolve_ffmpeg({}), link,
+                             "the winget Links symlink is found directly")
+
+    def test_winget_gyan_package_bin_found(self):
+        lad = tempfile.mkdtemp()
+        self.addCleanup(lambda: shutil.rmtree(lad, ignore_errors=True))
+        exe = os.path.join(lad, "Microsoft", "WinGet", "Packages",
+                           "Gyan.FFmpeg_Microsoft.Winget.Source_8wekyb3d8bbwe",
+                           "ffmpeg-7.1-full_build", "bin", "ffmpeg.exe")
+        os.makedirs(os.path.dirname(exe))
+        open(exe, "w").close()
+        with mock.patch.dict(os.environ, {"LOCALAPPDATA": lad}), \
+                mock.patch.object(fb.shutil, "which", return_value=None), \
+                mock.patch.dict(sys.modules, {"imageio_ffmpeg": None}):
+            self.assertEqual(fb.resolve_ffmpeg({}), exe,
+                             "the unpacked Gyan build is found by glob")
+
+    def test_winget_candidates_lose_to_path(self):
+        with mock.patch.object(fb.shutil, "which",
+                               return_value="/usr/bin/ffmpeg"), \
+                mock.patch.dict(os.environ,
+                                {"LOCALAPPDATA": "/tmp/nowhere"}), \
+                mock.patch.dict(sys.modules, {"imageio_ffmpeg": None}):
+            self.assertEqual(fb.resolve_ffmpeg({}), "/usr/bin/ffmpeg",
+                             "PATH wins over the winget fallbacks")
+
     def test_nothing_found_is_none(self):
         with mock.patch.object(fb.shutil, "which", return_value=None), \
                 mock.patch.dict(sys.modules, {"imageio_ffmpeg": None}):

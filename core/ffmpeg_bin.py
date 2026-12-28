@@ -16,6 +16,7 @@ Returns the binary path or None. Callers show an actionable message when
 None: install ffmpeg (winget install Gyan.FFmpeg), drop ffmpeg.exe next
 to app.py, set «ffmpeg_path» in config.json, or pip install imageio-ffmpeg.
 """
+import glob as _glob
 import os
 import shutil
 
@@ -54,6 +55,30 @@ def resolve_ffmpeg(cfg=None, base_dir=None):
         if os.path.isfile(p):
             cands.append(p)
 
+    # 3b. winget portable installs (0.5.85): `winget install ffmpeg` drops
+    # a symlink into %LOCALAPPDATA%\Microsoft\WinGet\Links and unpacks
+    # the Gyan build under ...\WinGet\Packages\Gyan.FFmpeg*. That Links
+    # dir only reaches the PATH of processes started AFTER the install —
+    # MuseNest running since before (tray autostart) kept the old PATH
+    # and shutil.which failed while ffmpeg WAS installed. Look there
+    # directly.
+    lad = os.environ.get("LOCALAPPDATA") or ""
+    if lad:
+        for nm in ("ffmpeg.exe", "ffmpeg"):
+            p = os.path.join(lad, "Microsoft", "WinGet", "Links", nm)
+            if os.path.isfile(p):
+                cands.append(p)
+        pkgs = os.path.join(lad, "Microsoft", "WinGet", "Packages")
+        try:
+            for pat in (os.path.join(pkgs, "Gyan.FFmpeg*", "*", "bin",
+                                    "ffmpeg.exe"),
+                        os.path.join(pkgs, "Gyan.FFmpeg*", "*", "bin",
+                                    "ffmpeg")):
+                cands.extend(sorted(g for g in _glob.glob(pat)
+                                    if os.path.isfile(g)))
+        except Exception:
+            pass
+
     # 4. the pip-bundled binary (optional dependency, lazy import)
     try:
         import imageio_ffmpeg
@@ -69,7 +94,8 @@ def resolve_ffmpeg(cfg=None, base_dir=None):
 def missing_message():
     """Human advice for the «not found» case — the same words everywhere."""
     return ("ffmpeg не найден — конвертация в mp3 не сработает. Варианты: "
-            "установите ffmpeg и перезапустите (например winget install "
-            "Gyan.FFmpeg), положите ffmpeg.exe рядом с app.py или в bin/, "
-            "укажите путь в config.json («ffmpeg_path»), либо выполните "
+            "установите ffmpeg и ПЕРЕЗАПУСТИТЕ приложение (после winget "
+            "install новый PATH видят только новые процессы), положите "
+            "ffmpeg.exe рядом с app.py или в bin/, укажите путь в "
+            "config.json («ffmpeg_path»), либо выполните "
             "pip install imageio-ffmpeg.")

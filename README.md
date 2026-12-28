@@ -63,6 +63,21 @@
   скана (кеш агрегата смотрит и на config.json). Разбор «Всего» тоже
   живой.
 
+## 🚀 Нововведения в Версии 0.5.85 (Лог Изменений)
+
+* **ffmpeg, установленный через winget, находится сам.** Ситуация:
+  «Доступные обновления не найдены» от winget при том, что приложение
+  писало «ffmpeg не найден». Разгадка: winget ставит ffmpeg как
+  портативный пакет — симлинк в %LOCALAPPDATA%\Microsoft\WinGet\Links
+  и сборка Gyan в ...\WinGet\Packages\Gyan.FFmpeg*; этот путь попадает
+  в PATH только у процессов, запущенных ПОСЛЕ установки. MuseNest,
+  работающий с автозагрузки, держал старый PATH — ffmpeg был, но
+  shutil.which его не видел. Резолвер теперь заглядывает в обе папки
+  winget напрямую (Links → Packages\Gyan.FFmpeg*/…/bin), PATH по-прежнему
+  приоритетнее; текст «как починить» уточнён: после установки ffmpeg
+  приложение нужно ПЕРЕЗАПУСТИТЬ. Проверка на месте: `where ffmpeg` в
+  cmd.
+
 ## 🚀 Нововведения в Версии 0.5.84 (Лог Изменений)
 
 * **Группировка артистов теперь и в истории лога, и с первой строки
@@ -1868,7 +1883,7 @@ node tests/test_track_pin_ui.js             #  8 — ⚓-пилюля в стр�
 python tests/test_pin_validator_overwrite.py #  6 — верификатор щадит закреплённые (pinned_skipped), перекачка пина удаляет устаревший файл (перезапись)
 node tests/test_force_thread_label_ui.js     #  3 — форс-слоты 100+ показываются как «💥 Форс N» (RU/EN), внутренняя нумерация не видна, параллельные форсы 1..N
 python tests/test_log_history.py             #  5 — буфер 5000 строк, тег артиста на строке (thread-local), предзагрузка хвоста tracker.log при старте
-python tests/test_ffmpeg_resolve.py          # 11 — резолвер ffmpeg: cfg-путь → PATH → портативный → imageio-ffmpeg, действенный текст ошибки, yt-dlp ffmpeg_location
+python tests/test_ffmpeg_resolve.py          # 14 — резолвер ffmpeg: cfg-путь → PATH → портативный → winget Links/Packages → imageio-ffmpeg, действенный текст ошибки, yt-dlp ffmpeg_location
 python tests/test_log_history.py             # +2 — реконструкция групп артистов в истории по маркерам скана; контекст с первой строки scan_artist
 node tests/test_log_artist_groups_ui.js      #  3 — заголовки «🎤 Артист» на смене артиста, история без тегов рендерится плоско, экранирование
 node tests/test_native_info_ui.js           #  7 — карточка предпросмотра, ряд обрезки, payload trim, формат длительности, ошибка inline
@@ -1877,7 +1892,7 @@ node tests/test_open_buttons_ui.js          #  6 — folder-chip у артист
 node tests/test_downloader_check_ui.js      # 59 — отрисовка проверки, выбор источника/загрузчика, папка нового артиста
 ```
 
-Итого **600 проверок**. UI-набор гоняет настоящий `static/app.js` в песочнице со стабом DOM,
+Итого **603 проверки**. UI-набор гоняет настоящий `static/app.js` в песочнице со стабом DOM,
 поэтому проверяет фактический код интерфейса, а не его копию.
 
 ---
