@@ -39,7 +39,8 @@ class FailingZvuk:
         self.token = token
         self.last_quality = None
 
-    def download_audio(self, track_id, out_no_ext, quality="320"):
+    def download_audio(self, track_id, out_no_ext, quality="320",
+                       cfg=None):
         raise zv_mod.ZvukStreamError(EXPIRED_MSG)
 
 
@@ -48,7 +49,8 @@ class OkZvuk:
         self.token = token
         self.last_quality = "high"
 
-    def download_audio(self, track_id, out_no_ext, quality="320"):
+    def download_audio(self, track_id, out_no_ext, quality="320",
+                       cfg=None):
         return out_no_ext + ".mp3"
 
 

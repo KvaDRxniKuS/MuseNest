@@ -445,7 +445,7 @@ class TestDownloadUsesWorkingToken(unittest.TestCase):
 
         # ffmpeg is not required to prove which token was sent; stub the
         # conversion so the test exercises the download plumbing only.
-        def fake_convert(src, out_no_ext, quality):
+        def fake_convert(src, out_no_ext, quality, cfg=None):
             with open(out_no_ext + ".mp3", "wb") as fh:
                 fh.write(b"converted")
 

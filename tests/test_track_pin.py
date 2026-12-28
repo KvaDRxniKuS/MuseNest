@@ -211,7 +211,7 @@ class PinnedDownloadFlow(unittest.TestCase):
         non-zvuk tree track keys the db row by the TREE id."""
         import core.zvuk as zv_mod
 
-        def fake_dl(tid, out, quality=None):
+        def fake_dl(tid, out, quality=None, cfg=None):
             open(out + ".mp3", "w").close()
 
         with mock.patch.object(zv_mod.ZvukSource, "download_audio",

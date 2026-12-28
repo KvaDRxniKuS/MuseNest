@@ -314,7 +314,8 @@ class FutureDownloads(unittest.TestCase):
             def __init__(self, token=None, proxy=None):
                 pass
 
-            def download_audio(self, track_id, out_no_ext, quality="mid"):
+            def download_audio(self, track_id, out_no_ext, quality="mid",
+                       cfg=None):
                 _minimal_mp3(out_no_ext + ".mp3")
 
         zv_mod.ZvukSource = _FakeZvuk

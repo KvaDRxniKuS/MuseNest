@@ -34,7 +34,8 @@ class FakeZvuk:
         self.token = token
         self.last_quality = None
 
-    def download_audio(self, track_id, out_no_ext, quality="320"):
+    def download_audio(self, track_id, out_no_ext, quality="320",
+                       cfg=None):
         FakeZvuk.calls.append({"track_id": track_id, "requested": quality,
                                "token": self.token})
         self.last_quality = FakeZvuk.obtained

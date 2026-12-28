@@ -12,7 +12,6 @@ Auth: the user's token (``X-Auth-Token``) is taken from ``config.json``
 import os
 import subprocess
 import tempfile
-import shutil
 import re
 import time
 import random
@@ -21,6 +20,7 @@ import threading
 import requests
 
 from . import status
+from . import ffmpeg_bin
 
 _UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
        "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
@@ -658,7 +658,8 @@ class ZvukSource:
         except ZvukStreamError:
             return None
 
-    def download_audio(self, track_id, out_path_no_ext, quality="320"):
+    def download_audio(self, track_id, out_path_no_ext, quality="320",
+                       cfg=None):
         """Download a track directly from Zvuk and convert to mp3.
 
         Returns the final .mp3 path. Raises on any failure so the caller can
@@ -687,7 +688,7 @@ class ZvukSource:
                     for chunk in r.iter_content(chunk_size=1 << 16):
                         if chunk:
                             f.write(chunk)
-            _convert_to_mp3(tmp_path, out_path_no_ext, quality)
+            _convert_to_mp3(tmp_path, out_path_no_ext, quality, cfg=cfg)
             final = out_path_no_ext + ".mp3"
             if not os.path.exists(final):
                 raise RuntimeError("mp3 conversion did not produce a file")
@@ -699,10 +700,10 @@ class ZvukSource:
                 pass
 
 
-def _convert_to_mp3(src, out_no_ext, quality):
-    ffmpeg = shutil.which("ffmpeg")
+def _convert_to_mp3(src, out_no_ext, quality, cfg=None):
+    ffmpeg = ffmpeg_bin.resolve_ffmpeg(cfg)
     if not ffmpeg:
-        raise RuntimeError("ffmpeg not found — cannot convert Zvuk stream to mp3")
+        raise RuntimeError(ffmpeg_bin.missing_message())
     q = str(quality or "320")
     b = {"320": "320k", "256": "256k", "192": "192k", "128": "128k"}.get(q, "192k")
     cmd = [

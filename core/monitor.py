@@ -106,7 +106,7 @@ def _zvuk_download(track_id, out_no_ext, album_name, artist_name, track_name, du
         # Anonymous access only ever gets mid, so asking for more just wastes
         # a request that Zvuk will refuse.
         quality = "mid"
-    zv.download_audio(track_id, out_no_ext, quality=quality)
+    zv.download_audio(track_id, out_no_ext, quality=quality, cfg=cfg)
     got = getattr(zv, "last_quality", None)
     if got and str(got) != str(zv_mod._QUALITY_MAP.get(str(quality).lower(), "high")):
         status.log.warning(

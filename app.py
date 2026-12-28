@@ -20,6 +20,7 @@ from core import jobs as jobs_mod
 from core import updater as updater_mod
 from core import youtube as yt_mod
 from core import native_dl
+from core import ffmpeg_bin
 from core import winproc as _winproc
 from flask import Flask, render_template, request, jsonify
 
@@ -126,7 +127,12 @@ except Exception:
     log.exception("Log history prefill failed")
 
 db.init()
-status.status["ffmpeg"] = shutil.which("ffmpeg") is not None
+_ff_resolved = ffmpeg_bin.resolve_ffmpeg(cfg_mod.load_config())
+status.status["ffmpeg"] = _ff_resolved is not None
+if _ff_resolved:
+    log.info("ffmpeg: %s", _ff_resolved)
+else:
+    log.warning(ffmpeg_bin.missing_message())
 jobs_mod.start()
 
 # 0.5.71: bring the status line + worker badges back after a restart —

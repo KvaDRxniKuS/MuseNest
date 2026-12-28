@@ -18,13 +18,13 @@ import re
 import threading
 import time
 import shlex
-import shutil
 import subprocess
 import sys
 import collections
 
 from . import config as cfg_mod
 from . import status
+from . import ffmpeg_bin
 from . import youtube as yt_mod
 
 CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
@@ -443,9 +443,9 @@ def start_download(url, options):
     u = normalize_url(url)
     if not u:
         raise ValueError("Некорректная ссылка — нужен http(s) URL")
-    if shutil.which("ffmpeg") is None and (options or {}).get("mode") == "audio":
-        status.log.warning("ffmpeg не найден — конвертация аудио не сработает")
     cfg = cfg_mod.load_config()
+    if ffmpeg_bin.resolve_ffmpeg(cfg) is None and (options or {}).get("mode") == "audio":
+        status.log.warning(ffmpeg_bin.missing_message())
     argv = build_args(options, cfg)
     command = "yt-dlp " + " ".join(shlex.quote(a) for a in argv + [u])
     job_id = _new_job_id()

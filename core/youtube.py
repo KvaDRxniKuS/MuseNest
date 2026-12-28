@@ -9,6 +9,7 @@ import threading
 import yt_dlp
 
 from . import status
+from . import ffmpeg_bin as fb
 from . import qualifiers
 
 _BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -477,6 +478,12 @@ def _base_opts(cfg=None, proxy_override=None):
             "Accept": "*/*",
         },
     }
+    # yt-dlp needs ffmpeg for the mp3 post-processor: hand it the resolver
+    # path — PATH alone missed config/portable/bundled installs (0.5.83).
+    # (The old "ffmpeg" params key was silently ignored by yt-dlp.)
+    ff = fb.resolve_ffmpeg(cfg)
+    if ff:
+        opts["ffmpeg_location"] = ff
     if os.path.exists(cookies_path):
         opts["cookiefile"] = cookies_path
     else:
@@ -730,7 +737,7 @@ def _youtube_downloader_check(cfg, test_url, timeout, on_progress=None):
         "ok": True,
         "mode": "youtube",
         "yt_dlp_version": getattr(yt_dlp.version, "__version__", "unknown"),
-        "ffmpeg": shutil.which("ffmpeg") or None,
+        "ffmpeg": fb.resolve_ffmpeg(cfg) or None,
         "cookie_source": (
             "file" if os.path.exists(_cookies_path())
             else ((cfg.get("youtube_cookie_browser") or "").strip().lower() or "none")
@@ -892,7 +899,7 @@ def _zvuk_downloader_check(cfg, timeout, on_progress=None):
         "ok": True,
         "mode": "zvuk",
         "yt_dlp_version": None,
-        "ffmpeg": shutil.which("ffmpeg") or None,
+        "ffmpeg": fb.resolve_ffmpeg(cfg) or None,
         "cookie_source": "none",
         "blacklist": None,
         "zvuk_token": has_token,
@@ -903,7 +910,7 @@ def _zvuk_downloader_check(cfg, timeout, on_progress=None):
     _progress(on_progress, "prepare", "Подготовка", 8,
               "токен: %s, качество: %s, ffmpeg: %s" % (
                   "есть" if has_token else "нет", quality,
-                  "есть" if shutil.which("ffmpeg") else "нет"))
+                  "есть" if fb.resolve_ffmpeg(cfg) else "нет"))
     _progress(on_progress, "api", "Проверка Zvuk API", 30, "/api/tiny/profile")
 
     # 1) Tiny API reachability — probed ANONYMOUSLY (token=None).

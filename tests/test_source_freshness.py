@@ -111,7 +111,7 @@ class ZvukDownloadWritesNoYoutubeId(unittest.TestCase):
     def test_db_row_keeps_youtube_id_empty(self):
         import types
 
-        def fake_dl(tid, out, quality=None):
+        def fake_dl(tid, out, quality=None, cfg=None):
             final = out + ".mp3"
             open(final, "w").close()
 
