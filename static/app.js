@@ -3023,13 +3023,36 @@ async function pollTracks() {
     const tracks = await res.json();
     const tbody = document.querySelector("#tracksTable tbody");
     if (tbody) {
-      tbody.innerHTML = tracks.map(t => `
-        <tr>
-          <td title="${esc(t.artist || '')}">${esc(t.artist || '')}</td>
-          <td title="${esc(t.track || '')}">${esc(t.track || '')}</td>
-          <td>${t.downloaded_at ? new Date(t.downloaded_at).toLocaleString(currentLang.startsWith("RU") ? "ru-RU" : "en-US") : ''}</td>
-        </tr>
-      `).join("");
+      // 0.5.86: group by artist. The flat date-ordered list interleaved
+      // artists («скачанные треки все ещё выглядят как Airfox … l33p …
+      // Vacation …»). Groups are ordered by the artist's LATEST download
+      // (recently active first), tracks inside a group by date desc.
+      const t0 = (s) => { const v = Date.parse(s || ""); return isNaN(v) ? 0 : v; };
+      const groups = new Map();
+      for (const t of tracks) {
+        const name = (t.artist || "").trim() || "—";
+        const key = name.toLowerCase();
+        if (!groups.has(key)) groups.set(key, { name, items: [] });
+        groups.get(key).items.push(t);
+      }
+      const ordered = [...groups.values()].map(g => ({
+        name: g.name,
+        items: g.items.sort((a, b) => t0(b.downloaded_at) - t0(a.downloaded_at)),
+        latest: Math.max(0, ...g.items.map(t => t0(t.downloaded_at))),
+      })).sort((a, b) => b.latest - a.latest);
+      const ru = currentLang.startsWith("RU");
+      let html = "";
+      for (const g of ordered) {
+        html += `<tr class="track-artist-row"><td colspan="3" style="background:rgba(29,185,84,0.08);border-left:2px solid #1db954;padding:4px 8px;"><div style="display:flex;justify-content:space-between;align-items:center;"><span style="color:#1db954;font-weight:700;font-size:0.72rem;letter-spacing:0.4px;">🎤 ${esc(g.name)}</span><span style="color:var(--text-muted);font-size:0.62rem;background:rgba(29,185,84,0.15);padding:1px 7px;border-radius:8px;font-weight:700;">${g.items.length}</span></div></td></tr>`;
+        for (const t of g.items) {
+          html += `<tr>
+            <td title="${esc(t.artist || '')}">${esc(t.artist || '')}</td>
+            <td title="${esc(t.track || '')}">${esc(t.track || '')}</td>
+            <td>${t.downloaded_at ? new Date(t.downloaded_at).toLocaleString(ru ? "ru-RU" : "en-US") : ''}</td>
+          </tr>`;
+        }
+      }
+      tbody.innerHTML = html;
     }
   } catch (err) {
     console.error("Poll tracks error:", err);
