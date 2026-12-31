@@ -2652,6 +2652,18 @@ function removeBlack(idx) {
 
 /* ------------------------- thread activity box ------------------------ */
 
+/* 0.5.87: «любой ввод текста идет с большой задержкой и лагами» — heavy
+ * renders must not run per keystroke or on every poll tick. debounce()
+ * collapses bursts (typing) into one call; the pollers skip their big
+ * innerHTML swaps when the payload did not change (signature compare). */
+function debounce(fn, ms) {
+  let t = null;
+  return function (...args) {
+    if (t) clearTimeout(t);
+    t = setTimeout(() => { t = null; fn.apply(this, args); }, ms);
+  };
+}
+
 const THREAD_STATES = {
   idle:        { icon: "💤", cls: "idle" },
   searching:   { icon: "🔍", cls: "searching" },
@@ -2663,6 +2675,11 @@ const THREAD_STATES = {
 function renderThreadTasks(st) {
   const tasksBox = document.getElementById("threadTasksBox");
   const threads = st.threads_info || st.thread_tasks || {};
+  // 0.5.87: innerHTML swap every 2 s even with identical payloads —
+  // skipped via signature (lang included: labels localize).
+  const sig = currentLang + "|" + JSON.stringify(threads);
+  if (sig === renderThreadTasks._sig) return;
+  renderThreadTasks._sig = sig;
   const keys = Object.keys(threads).sort((a, b) => Number(a) - Number(b));
   if (keys.length === 0) {
     tasksBox.innerHTML = `<div style="color:var(--text-muted);font-style:italic;">${loadedTranslations.threads_idle || "Threads idling..."}</div>`;
@@ -3017,12 +3034,19 @@ async function pollStatus() {
   }
 }
 
+let _lastTracksSig = null;
 async function pollTracks() {
   try {
     const res = await fetch("/api/tracks");
     const tracks = await res.json();
     const tbody = document.querySelector("#tracksTable tbody");
+    // 0.5.87: the whole grouped table (700+ rows) was rebuilt every 5 s
+    // even when nothing changed — a periodic main-thread freeze that
+    // showed up as typing lag in ANY input. Signature compare skips it.
+    const sig = currentLang + "|" + JSON.stringify(tracks);
+    if (sig === _lastTracksSig) return;
     if (tbody) {
+      _lastTracksSig = sig;
       // 0.5.86: group by artist. The flat date-ordered list interleaved
       // artists («скачанные треки все ещё выглядят как Airfox … l33p …
       // Vacation …»). Groups are ordered by the artist's LATEST download
@@ -3080,9 +3104,10 @@ document.addEventListener("DOMContentLoaded", async () => {
 
   const artistSearchEl = document.getElementById("artistSearch");
   if (artistSearchEl) {
-    artistSearchEl.addEventListener("input", (e) => {
-      renderLibraryTree(e.target.value);
-    });
+    // 0.5.87: the full-tree rebuild ran PER KEYSTROKE — with a large
+    // library that is the typing lag. One debounced filter instead.
+    const filterSoon = debounce((e) => renderLibraryTree(e.target.value), 150);
+    artistSearchEl.addEventListener("input", filterSoon);
   }
 
   document.addEventListener("click", (e) => {
@@ -3097,6 +3122,15 @@ document.addEventListener("DOMContentLoaded", async () => {
 function renderLogs() {
   const logBox = document.getElementById("log");
   if (!logBox) return;
+  // 0.5.87: building a 500-line html twice a second for nothing — the
+  // buffer only appends, so length + first/last ts + lang is a
+  // sufficient change signal; the full build happens below only when
+  // it differs.
+  const _sig = currentLang + "|" + currentLogsCached.length + "|" +
+    ((currentLogsCached[0] || {}).ts || "") + "|" +
+    ((currentLogsCached[currentLogsCached.length - 1] || {}).ts || "");
+  if (_sig === renderLogs._sig) return;
+  renderLogs._sig = _sig;
   
   // 0.5.82: lines carry the artist whose processing produced them —
   // consecutive lines of the same artist render under one 🎤 header;
